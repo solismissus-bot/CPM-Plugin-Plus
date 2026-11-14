@@ -126,27 +126,49 @@
     m.pairs.forEach(function (p) { var d = diff(p[0], p[1]); if (d.n) add('inside', d.n); });
     return { kinds: kinds, n: n };
   }
-  /** the children of two groups paired: by side names, same name, then mirrored place -> {pairs, onlyA, onlyB} */
+  /**
+   * the children of two groups paired -> {pairs, onlyA, onlyB}: a name with a side word and its swapped name; then the
+   * piece sitting exactly at the mirrored place, whatever its name; then the same name; then the mirrored place within
+   * half a pixel. Among several candidates always the one NEAREST to the mirrored place (beta39: it was the first one
+   * in the list, so a symmetric model whose two sides are listed in a different order, or whose cubes are all called
+   * 'cube', showed differences that were not there, and the fix then rewrote the wrong cubes).
+   */
   function matchKids(a, b) {
-    var ka = (a.children || []).filter(function (x) { return !M.isBase(x); }), kb = (b.children || []).filter(function (x) { return !M.isBase(x); }), pairs = [], used = [];
-    var left = ka.filter(function (x) {
-      var want = swapName(x.name), hit = null;
-      kb.forEach(function (y) { if (!hit && used.indexOf(y) < 0 && (y.name === want || (want === x.name && y.name === x.name))) hit = y; });
-      if (hit) { pairs.push([x, hit]); used.push(hit); return false; }
-      return true;
-    });
-    var onlyA = left.filter(function (x) {
-      var c = centre(x), hit = null;
-      kb.forEach(function (y) { if (!hit && used.indexOf(y) < 0 && M.isCube(x) === M.isCube(y) && same3([-c[0], c[1], c[2]], centre(y), NEAR)) hit = y; });
-      if (hit) { pairs.push([x, hit]); used.push(hit); return false; }
-      return true;
-    });
-    return { pairs: pairs, onlyA: onlyA, onlyB: kb.filter(function (y) { return used.indexOf(y) < 0; }) };
+    var ka = (a.children || []).filter(function (x) { return !M.isBase(x); }), kb = (b.children || []).filter(function (x) { return !M.isBase(x); }), pairs = [], used = new Set();
+    var ca = new Map(), cb = kb.map(centre);
+    ka.forEach(function (x) { ca.set(x, centre(x)); });
+    function nearest(x, ok, tol) {
+      var c = ca.get(x), best = null, bd = Infinity, xc = M.isCube(x);
+      for (var i = 0; i < kb.length; i++) {
+        var y = kb[i]; if (used.has(y) || xc !== M.isCube(y) || !ok(y)) continue;
+        var d = Math.max(Math.abs(-c[0] - cb[i][0]), Math.abs(c[1] - cb[i][1]), Math.abs(c[2] - cb[i][2]));
+        if (d < bd) { bd = d; best = y; }
+      }
+      return best && (tol === undefined || bd <= tol) ? best : null;
+    }
+    function pass(list, ok, tol) {
+      return list.filter(function (x) {
+        var f = ok(x); if (!f) return true;
+        var hit = nearest(x, f, tol);
+        if (hit) { pairs.push([x, hit]); used.add(hit); return false; }
+        return true;
+      });
+    }
+    var any = function () { return true; };
+    var left = pass(ka, function (x) { var want = swapName(x.name); return want === x.name ? null : function (y) { return y.name === want; }; });
+    left = pass(left, function () { return any; }, EPS);
+    left = pass(left, function (x) { return function (y) { return y.name === x.name; }; });
+    var onlyA = pass(left, function () { return any; }, NEAR);
+    return { pairs: pairs, onlyA: onlyA, onlyB: kb.filter(function (y) { return !used.has(y); }) };
   }
 
   // =================================================================== the check
   function depth(n) { var d = 0; for (var p = n.parent; p && p !== 'root'; p = p.parent) d++; return d; }
-  function under(n, nodes) { for (var p = n; p && p !== 'root'; p = p.parent) if (nodes.indexOf(p) >= 0) return true; return false; }
+  function under(n, nodes) {
+    var set = nodes instanceof Set;
+    for (var p = n; p && p !== 'root'; p = p.parent) if (set ? nodes.has(p) : nodes.indexOf(p) >= 0) return true;
+    return false;
+  }
   /** the counterpart group a node's copy goes into: the paired group of its parent, or its own parent */
   function sideIndex(all) {
     var idx = {};
@@ -164,29 +186,40 @@
     dataCache = null;
     var nodes = (G.Group ? G.Group.all.slice() : []).concat(M.allCubes()).filter(function (n) { return !M.isBase(n); });
     nodes.sort(function (x, y) { return depth(x) - depth(y); });
-    var rows = [], covered = [], idx = sideIndex(nodes);
+    var rows = [], covered = new Set(), idx = sideIndex(nodes);
     nodes.forEach(function (n) {
       // the body parts themselves (left_arm / right_arm ...) are fixed by CPM: their insides are compared piece by piece
       if (isRoot(n) || under(n, covered)) return;
       var s = sideOf(n.name); if (!s) return;
       var p = partnerOf(n, idx);
       if (p && under(p, covered)) return;
-      if (!p) { rows.push({ a: n, b: null, kinds: ['missing'], n: 1 }); covered.push(n); return; }
+      if (!p) { rows.push({ a: n, b: null, kinds: ['missing'], n: 1 }); covered.add(n); return; }
       if (s.side === 'R') return;// the pair is handled from its left side
       var d = diff(n, p);
-      covered.push(n, p);
+      covered.add(n); covered.add(p);
       if (d.n) rows.push({ a: n, b: p, kinds: d.kinds, n: d.n });
     });
     // unnamed cubes: their mirrored place across X = 0 (in the same group, or in the partner groups: left_arm / right_arm)
-    var free = M.allCubes().filter(function (c) { return !M.isBase(c) && !sideOf(c.name) && !under(c, covered); }), done = [];
+    // (6000 cubes took 6 s on every open and after every fix: a list searched inside a double loop. Now each cube only
+    // looks in its own folder and the partner folder, and takes the NEAREST cube to its mirrored place, not the first)
+    var free = M.allCubes().filter(function (c) { return !M.isBase(c) && !sideOf(c.name) && !under(c, covered); }), done = new Set();
     var gidx = sideIndex(G.Group ? G.Group.all : []), partnerParent = function (c) { return M.isGroup(c.parent) ? partnerOf(c.parent, gidx) : null; };
+    var cen = new Map(), byParent = new Map();
+    free.forEach(function (c) { cen.set(c, centre(c)); var l = byParent.get(c.parent); if (!l) { l = []; byParent.set(c.parent, l); } l.push(c); });
     free.forEach(function (c) {
-      if (done.indexOf(c) >= 0) return;
-      var cc = centre(c); if (Math.abs(cc[0]) < 0.26) return;
-      var hit = null, pp = partnerParent(c);
-      free.forEach(function (o) { if (!hit && o !== c && done.indexOf(o) < 0 && (o.parent === c.parent || (pp && o.parent === pp)) && same3([-cc[0], cc[1], cc[2]], centre(o), NEAR)) hit = o; });
+      if (done.has(c)) return;
+      var cc = cen.get(c); if (Math.abs(cc[0]) < 0.26) return;
+      var hit = null, bd = Infinity, pp = partnerParent(c);
+      [c.parent, pp && pp !== c.parent ? pp : null].forEach(function (par) {
+        if (!par) return;
+        (byParent.get(par) || []).forEach(function (o) {
+          if (o === c || done.has(o)) return;
+          var oc = cen.get(o), d = Math.max(Math.abs(-cc[0] - oc[0]), Math.abs(cc[1] - oc[1]), Math.abs(cc[2] - oc[2]));
+          if (d <= NEAR && d < bd) { bd = d; hit = o; }
+        });
+      });
       if (!hit) return;
-      done.push(c, hit);
+      done.add(c); done.add(hit);
       var a = cc[0] < 0 ? c : hit, b = a === c ? hit : c, d = diff(a, b);
       if (d.n) rows.push({ a: a, b: b, kinds: d.kinds, n: d.n });
     });

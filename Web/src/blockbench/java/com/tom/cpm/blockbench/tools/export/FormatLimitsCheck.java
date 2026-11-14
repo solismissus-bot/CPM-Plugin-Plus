@@ -38,6 +38,11 @@ public final class FormatLimitsCheck {
 	private FormatLimitsCheck() {
 	}
 
+	/** a value rounded to 1/10000 (BlockbenchExport.fixDecimals) */
+	private static float snap4(float v) {
+		return (float) (Math.round(v * 10000.0) / 10000.0);
+	}
+
 	/** what writeVec3ub stores for a size */
 	public static float gameSize(float v) {
 		return Math.max(0, Math.min(255, (int) (v * 10))) / 10f;
@@ -69,8 +74,13 @@ public final class FormatLimitsCheck {
 		float[] c = {me.meshScale.x, me.meshScale.y, me.meshScale.z};
 		boolean any = false;
 		for (int i = 0; i < 3; i++) {
-			if (s[i] <= MAX_SIZE)continue;
-			double[] f = fit(s[i] * (double) c[i]);
+			double[] f;
+			if (s[i] > MAX_SIZE) f = fit(s[i] * (double) c[i]);
+			// CPM+ : a size off the game's 0.1 px grid (the plugin's own 0.25 px steps, voxels, 1/16 px details) was cut
+			// to it (0.25 -> 0.2, 0.0625 -> 0): the same length as size x scale too
+			// (the size as the exporter writes it: snapped to 1/10000 like fixDecimals, so 2.3 - 2.0 = 0.29999... is 0.3)
+			else if (Math.abs(gameSize(snap4(s[i])) - snap4(s[i])) > FIT_TOLERANCE) f = fitAny(snap4(s[i]) * (double) c[i]);
+			else continue;
 			if (f == null)continue;
 			s[i] = (float) f[0];
 			c[i] = (float) f[1];
@@ -101,6 +111,32 @@ public final class FormatLimitsCheck {
 				double s = n / 10.0, c = m / (double) DIV, err = Math.abs(s * c - len);
 				if (err < bestErr) {
 					best = new double[] {s, c};
+					bestErr = err;
+				}
+			}
+			if (bestErr < FIT_TOLERANCE)break;
+		}
+		return best;
+	}
+
+	/**
+	 * {size, scale} for a length up to 25.5 px off the 0.1 px grid: sizes from just under the length down, then just
+	 * over it (a scale near 1 reads naturally in the CPM editor; under 0.1 px: 0.1 x a small scale); the first within
+	 * {@link #FIT_TOLERANCE}, else the closest
+	 */
+	static double[] fitAny(double len) {
+		double[] best = null;
+		double bestErr = Double.MAX_VALUE;
+		int n0 = Math.max(1, (int) (len * 10));
+		for (int i = 0; i < 2 * 256; i++) {
+			int n = i % 2 == 0 ? n0 - i / 2 : n0 + 1 + i / 2;
+			if (n < 1 || n > 255 || !exact(n, 10))continue;
+			int m0 = (int) (len * 10 * DIV / n);
+			for (int m = m0; m <= m0 + 1; m++) {
+				if (m < 1 || m > EDITOR_LIMIT * DIV || !exact(m, DIV))continue;
+				double sz = n / 10.0, c = m / (double) DIV, err = Math.abs(sz * c - len);
+				if (err < bestErr) {
+					best = new double[] {sz, c};
 					bestErr = err;
 				}
 			}

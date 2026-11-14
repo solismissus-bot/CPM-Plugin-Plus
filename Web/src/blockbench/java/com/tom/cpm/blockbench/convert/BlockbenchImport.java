@@ -805,10 +805,11 @@ public class BlockbenchImport {
 						float tv = texV + ProjectConvert.ceil(me.size.z * me.textureSize);
 						for (Direction d : Direction.VALUES) {
 							CubeFace face = cube.faces.getFace(d);
+							// CPM+ : V flipped on both (checked against BoxRender.createTexturedSingle: the picture was upside down)
 							if (d == Direction.UP) {
-								face.uv = makeFaceUV(tu, texV, texU, tv);
+								face.uv = makeFaceUV(tu, tv, texU, texV);
 							} else if (d == Direction.DOWN) {
-								face.uv = makeFaceUV(texU, texV, tu, tv);
+								face.uv = makeFaceUV(texU, tv, tu, texV);
 							} else {
 								face.uv = makeFaceUV(0, 0, 0, 0);
 							}
@@ -835,6 +836,11 @@ public class BlockbenchImport {
 						face.uv.sy = me.v * me.textureSize;
 						face.uv.ex = (me.u + size) * me.textureSize;
 						face.uv.ey = (me.v + size) * me.textureSize;
+						// CPM+ : the top and bottom show the square turned half round in game (BoxRender.createTexturedSingle)
+						if (d == Direction.UP || d == Direction.DOWN) {
+							float t = face.uv.sx; face.uv.sx = face.uv.ex; face.uv.ex = t;
+							t = face.uv.sy; face.uv.sy = face.uv.ey; face.uv.ey = t;
+						}
 					}
 				}
 				if (me.mirror) {

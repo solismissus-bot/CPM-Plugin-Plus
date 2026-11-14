@@ -66,6 +66,35 @@
     return out;
   }
   function allCubes() { return (G.Cube && G.Cube.all ? G.Cube.all : []).slice(); }
+  /**
+   * a group the game moves, shows or hides on its own: it has keyframes in some animation (place, turn, size, colour,
+   * show / hide), starts hidden (CPM 'hidden': an animation shows it) or copies another part (Copy Transform)
+   */
+  function groupLives(g) {
+    if (!isGroup(g)) return false;
+    if (g.cpm_hidden) return true;
+    var ct = g.cpm_copy_transform; if (ct && String(ct).replace(/[\s{}"]/g, '').length) return true;
+    var anims = (G.Animation && G.Animation.all) || [];
+    for (var i = 0; i < anims.length; i++) {
+      var a = anims[i].animators && anims[i].animators[g.uuid]; if (!a) continue;
+      var ch = a.channels || { rotation: 1, position: 1, scale: 1 };
+      for (var k in ch) if (a[k] && a[k].length) return true;
+    }
+    return false;
+  }
+  /**
+   * two parts always move, show and hide together: no group between each of them and the first group they share
+   * lives on its own (see groupLives). cache = a Map kept for one plan (group -> lives)
+   */
+  function rigidWith(a, b, cache) {
+    function lives(g) { if (!cache) return groupLives(g); var v = cache.get(g); if (v === undefined) { v = groupLives(g); cache.set(g, v); } return v; }
+    var up = [], p;
+    for (p = b && b.parent; p && p !== 'root'; p = p.parent) up.push(p);
+    var common = null;
+    for (p = a && a.parent; p && p !== 'root'; p = p.parent) { if (up.indexOf(p) >= 0) { common = p; break; } if (lives(p)) return false; }
+    for (var i = 0; i < up.length && up[i] !== common; i++) if (lives(up[i])) return false;
+    return true;
+  }
   /** the group new parts go into: the first selected group, the parent of the first selected cube, or 'root' */
   function targetParent() {
     var g = selGroups()[0]; if (g) return g;
@@ -492,6 +521,7 @@
   // =================================================================== API for the modelling modules
   api.T = T; api.num = num; api.isCpm = isCpm; api.inEdit = inEdit; api.hasProject = hasProject;
   api.selCubes = selCubes; api.selGroups = selGroups; api.selNodes = selNodes; api.cubesOf = cubesOf; api.groupsOf = groupsOf; api.allCubes = allCubes;
+  api.groupLives = groupLives; api.rigidWith = rigidWith;
   api.isGroup = isGroup; api.isCube = isCube; api.isBase = isBase; api.targetParent = targetParent;
   api.edit = edit; api.refresh = refresh; api.selectNodes = selectNodes;
   api.V3 = V3; api.cubeBox = cubeBox; api.nodeBox = nodeBox; api.nodesBox = nodesBox; api.moveBy = moveBy; api.shiftCube = shiftCube; api.shiftGroup = shiftGroup; api.snap = snap; api.parentQuat = parentQuat;

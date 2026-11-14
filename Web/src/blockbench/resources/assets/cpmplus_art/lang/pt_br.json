@@ -165,6 +165,7 @@
   "cpmplus.art.as.intro": "Uma primeira passada de luz e sombra, calculada pela forma do modelo (pose normal, sem animação). Ela clareia e escurece o que já está pintado, nos tons de luz quente e sombra fria ou nos tons que a textura já tem. Depois é só ajustar à mão. A prévia aparece no modelo; nada muda de verdade até o Confirmar.",
   "cpmplus.art.as.noCubes": "Nenhuma face de cubo com textura pra sombrear.",
   "cpmplus.art.as.count": "%s pixel(s) mudam (de %s nas faces).",
+  "cpmplus.art.as.big": "Modelo grande (%s pixels nas faces): a prévia começa desligada para a janela não travar. Marque 'Mostrar no modelo' para conferir, ou confirme direto.",
   "cpmplus.art.as.scope": "Peças",
   "cpmplus.art.as.scope.selected": "As selecionadas",
   "cpmplus.art.as.scope.all": "O modelo todo",

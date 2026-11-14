@@ -96,10 +96,13 @@
       var uvW = Number(t.uv_width) || Number(p.texture_width) || t.width || 16, uvH = Number(t.uv_height) || Number(p.texture_height) || t.height || 16, img = null;
       try { var cv = t.canvas; if (cv && cv.width && cv.height) img = cv.getContext('2d').getImageData(0, 0, cv.width, cv.height); } catch (e) { img = null; }
       var h = img ? (Number(t.display_height) || img.height) : 0;
-      return { uuid: String(t.uuid || ''), name: String(t.name || ''), img: img, sx: img ? img.width / uvW : 1, sy: img ? h / uvH : 1, isDef: !!t.use_as_default };
+      return { uuid: String(t.uuid || ''), name: String(t.name || ''), img: img, sx: img ? img.width / uvW : 1, sy: img ? h / uvH : 1, isDef: !!t.use_as_default, uvW: uvW };
     });
     list.single = !!(p.format && p.format.single_texture);
     list.def = list.filter(function (t) { return t.isDef; })[0] || list[0] || null;
+    // the skin layout's scale of each sheet (an HD skin from the CPM editor: 8 UV units per skin unit)
+    var cubes = (p.elements || []).filter(function (e) { return M.isCube(e); });
+    list.forEach(function (t) { t.us = X().unitScale(t, { cubes: cubes, uvW: t.uvW, uses: function (f) { return texOf(list, f.texture) === t; } }); });
     return list;
   }
   function texOf(texs, ref) {
@@ -113,6 +116,24 @@
     return texs[0] || null;
   }
   function rel(v, h) { return sub(vec(v), h.anchor); }
+  /**
+   * UV units per skin unit of a per-face cube on a sheet whose layout is scaled (an HD skin from the CPM editor: each
+   * cube has its own texture scale, 1 to 8): its biggest face's UV width / its width, when that is a whole number;
+   * 1 on a 64-layout sheet (stretched UVs there stay as they are) and for box UV
+   */
+  var DIMS = { north: [0, 1], south: [0, 1], east: [2, 1], west: [2, 1], up: [0, 2], down: [0, 2] };
+  function cubeScale(c, t) {
+    if (!t || !(t.us > 1) || c.box_uv) return 1;
+    var best = null, area = 0;
+    FACES.forEach(function (k) {
+      var f = c.faces && c.faces[k], d = DIMS[k]; if (!f || !Array.isArray(f.uv)) return;
+      var mw = Math.abs(c.to[d[0]] - c.from[d[0]]), mh = Math.abs(c.to[d[1]] - c.from[d[1]]), uw = Math.abs(f.uv[2] - f.uv[0]), uh = Math.abs(f.uv[3] - f.uv[1]);
+      if ([90, 270].indexOf(Number(f.rotation)) >= 0) { var x = uw; uw = uh; uh = x; }
+      if (mw > 1e-6 && uw > 1e-6 && mw * mh > area) { area = mw * mh; best = uw / mw; }
+    });
+    var r = best ? Math.round(best) : 1;
+    return r >= 1 && Math.abs(best - r) < 0.05 ? r : 1;
+  }
   function rot(r) { return turned(r) ? [M.snap(Number(r[0]) || 0), M.snap(Number(r[1]) || 0), M.snap(Number(r[2]) || 0)] : undefined; }
   /**
    * the painting of a cube as a library 'tex' (every face's pixels, its place in the box template or its own rect, flips,
@@ -146,12 +167,13 @@
     // a box template is one area of one texture
     if (box && !one) box = false;
     if (box && Array.isArray(c.uv_offset)) { bu = Math.min(bu, c.uv_offset[0]); bv = Math.min(bv, c.uv_offset[1]); }
-    var dens = 1;
+    var dens = 1, cs = cubeScale(c, first);
     var out = faces.map(function (f) {
       if (!f.r) return f;
-      dens = Math.max(dens, f.t.sx, f.t.sy);
-      var o = { face: f.face, rel: box ? [f.r[0] - bu, f.r[1] - bv, f.r[2] - bu, f.r[3] - bv] : [0, 0, f.r[2] - f.r[0], f.r[3] - f.r[1]], flip: f.flip, rot: f.rot, w: f.w, h: f.h, px: f.px, key: f.key };
-      if (f.hd) o.hd = true;
+      // rects in skin units (this model's sheet may be scaled), the pixels per skin unit the pictures have
+      dens = Math.max(dens, f.t.sx * cs, f.t.sy * cs);
+      var o = { face: f.face, rel: box ? [f.r[0] - bu, f.r[1] - bv, f.r[2] - bu, f.r[3] - bv] : [0, 0, (f.r[2] - f.r[0]) / cs, (f.r[3] - f.r[1]) / cs], flip: f.flip, rot: f.rot, w: f.w, h: f.h, px: f.px, key: f.key };
+      if (f.hd || cs > 1) o.hd = true;
       return o;
     });
     var off = box && Array.isArray(c.uv_offset) ? [c.uv_offset[0] - bu, c.uv_offset[1] - bv] : [0, 0];
@@ -424,11 +446,20 @@
     byTex.forEach(function (e) { area += areaOf(e.specs); });
     hd = Math.round(hd);
     var wantsHD = false;
-    byTex.forEach(function (e) { if (hd > 1 && X().density(e.tex) < hd - 1e-6) wantsHD = true; });
+    byTex.forEach(function (e) { if (hd > 1 && Lb().pxPerUnit(e.tex) < hd - 1e-6) wantsHD = true; });
     var item = { v: 1, id: 'combine', user: true, name: src.label, cat: 'other', sets: sets.map(function (s) { return { root: s.home.root || '', anchor: s.home.anchor.slice(), parts: s.parts }; }), anims: anims };
     return { sets: sets, item: item, rows: rows.length, cubes: cubes, groups: groups, area: area, hd: hd, wantsHD: wantsHD, byTex: byTex, noTex: noTex, colours: colours, chosen: chosen, skipKeys: skipKeys, notes: notes };
   }
   /** whether the pictures fit on each texture as it is: '' | 'no' (a dry run of the library's planner) */
+  /**
+   * roomOf only when what it depends on changed (the rows, where they go, the textures): a dry run of the planner on a
+   * big model took seconds and ran again on every click in the window (the animations box, HD...)
+   */
+  function cachedRoom(c, p, f) {
+    var key = JSON.stringify([pickedRows(c).map(function (r) { return r.id; }), (f && f.where) || '', Array.from(p.byTex.values()).map(function (e) { var t = e.tex; return [t.uuid, t.uv_width, t.uv_height, t.width, t.height, e.specs.length]; })]);
+    if (c.roomKey !== key) { c.roomKey = key; c.room = roomOf(p); }
+    return c.room;
+  }
   function roomOf(p) {
     var res = '';
     p.byTex.forEach(function (e) {
@@ -503,7 +534,10 @@
       if (withAnims) a.animations = an;
       return a;
     }
-    G.Undo.initEdit(aspects([], [], []));
+    // a body the game draws itself becomes cubes when a texture grows (model_texture.ownBody): in the step from the start
+    var body = [], shells = [], a0 = tx.animSnapshot();
+    texList.forEach(function (e) { tx.vanillaBody(e.tex).forEach(function (c) { if (body.indexOf(c) < 0) body.push(c); }); });
+    G.Undo.initEdit(aspects(body.slice(), [], []));
     try {
       texList.forEach(function (e) {
         var u = dedupe(e.specs), list = u.list.map(function (n) { return n.tex; }), up = null;
@@ -512,12 +546,12 @@
           catch (x) {
             if (!o.grow || tries >= MAX_GROW || (x && x.message) !== T('lib.noroom')) { if (o.grow && (x && x.message) === T('lib.noroom')) throw new Error(T('combine.noroom.max')); throw x; }
             if (!e.snap) e.snap = ts.snapshot(e.tex);
-            ts.grow(e.tex, 2); grew++;
+            ts.grow(e.tex, 2, shells); grew++;
           }
         }
         e.plans = e.specs.map(function (n, i) { return up[u.index[i]]; });
         // HD pictures: the texture first gets the pixels they were drawn with (UV units stay: the plan stays right)
-        if (o.hd && p.hd > 1 && tx.density(e.tex) < p.hd - 1e-6) { if (!e.snap) e.snap = ts.snapshot(e.tex); ts.hd(e.tex, p.hd); hdDone = true; }
+        if (o.hd && p.hd > 1 && lib.pxPerUnit(e.tex) < p.hd - 1e-6) { if (!e.snap) e.snap = ts.snapshot(e.tex); ts.hd(e.tex, lib.hdFor(e.tex, p.hd)); hdDone = true; }
       });
       var byAid = {}, uuids = {}, pairs = [], def = defaultTexture();
       p.sets.forEach(function (s) {
@@ -546,9 +580,11 @@
       texList.forEach(function (e) {
         try { if (e.snap) ts.restore(e.tex, e.snap); else if (e.px && e.px.before.length) tx.putBlocks(e.tex, e.px.before); } catch (y) { }
       });
+      tx.applyAnimSnapshot(a0);
       throw x;
     }
-    G.Undo.finishEdit(T('combine'), aspects(made.cubes, made.groups, anims));
+    G.Undo.finishEdit(T('combine'), aspects(made.cubes.concat(body, shells), made.groups, anims));
+    tx.bindAnimTex(a0);
     // the texture with this step: its whole canvas when its size changed, else the blocks written (Ctrl+Z / Ctrl+Y)
     var H = G.Undo.history, entry = H && H[H.length - 1], rec = [];
     texList.forEach(function (e) {
@@ -686,7 +722,7 @@
     }
     var room = root.querySelector('.cmp_cb_room');
     if (room) {
-      var r = p.rows && !p.colours ? (p.noTex ? 'notex' : p.byTex.size ? roomOf(p) || 'ok' : '') : '';
+      var r = p.rows && !p.colours ? (p.noTex ? 'notex' : p.byTex.size ? cachedRoom(c, p, f) || 'ok' : '') : '';
       // lang: combine.room.{ok|no|notex|err}
       room.textContent = r ? T('combine.room.' + r) : '';
       room.classList.toggle('warn', r === 'no' || r === 'notex' || r === 'err');

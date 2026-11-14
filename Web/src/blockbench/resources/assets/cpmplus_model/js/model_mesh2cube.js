@@ -85,10 +85,9 @@
         var cr, cg, cb2;
         if (Tx) {
           var tu = t.uv[0][0] * w + t.uv[1][0] * u + t.uv[2][0] * v, tv = t.uv[0][1] * w + t.uv[1][1] * u + t.uv[2][1] * v;
-          var x0 = Math.floor(tu * Tx.w / Tx.uvW), y0 = Math.floor(tv * Tx.h / Tx.uvH);
-          x0 = Math.max(0, Math.min(Tx.w - 1, x0)); y0 = Math.max(0, Math.min(Tx.h - 1, y0));
-          var o = (y0 * Tx.w + x0) * 4; if (Tx.d[o + 3] < 128) continue;
-          cr = Tx.d[o]; cg = Tx.d[o + 1]; cb2 = Tx.d[o + 2];
+          // the converter's reading (a glTF picture's wrap, colour factor and alpha mode)
+          CV().texel(Tx, tu, tv, cc); if (cc[3] < 128) continue;
+          cr = cc[0]; cg = cc[1]; cb2 = cc[2];
         } else { cr = (t.col >> 16) & 255; cg = (t.col >> 8) & 255; cb2 = t.col & 255; }
         var gx = Math.floor((px - lo[0]) / cell), gy = Math.floor((py - lo[1]) / cell), gz = Math.floor((pz - lo[2]) / cell);
         if (gx < 0 || gy < 0 || gz < 0 || gx >= nx || gy >= ny || gz >= nz) continue;

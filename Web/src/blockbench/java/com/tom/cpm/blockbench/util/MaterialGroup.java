@@ -4,9 +4,11 @@ import com.tom.cpm.blockbench.proxy.three.MeshBasicMaterial;
 import com.tom.cpm.blockbench.proxy.three.MeshBasicMaterial.MeshBasicMaterialInit;
 import com.tom.cpm.blockbench.proxy.three.ThreeColor;
 import com.tom.cpm.blockbench.proxy.three.ThreeMaterial;
+import com.tom.cpm.blockbench.proxy.three.ThreeTexture;
 
 import elemental2.webgl.WebGLRenderingContext;
 import jsinterop.base.Js;
+import jsinterop.base.JsPropertyMap;
 
 public class MaterialGroup {
 	private ThreeMaterial baseMaterial;
@@ -20,19 +22,28 @@ public class MaterialGroup {
 		this.applyColor = false;
 	}
 
+	/**
+	 * CPM+ : the texture a material draws. Blockbench's Solid / Wireframe view modes give the cubes materials without a
+	 * 'map' uniform (or no uniforms at all), and a mesh can have an array of materials: reading uniforms.map.value threw
+	 * for every glow / tint cube. null = the glow / tint shows its colour only.
+	 */
+	private static ThreeTexture mapOf(ThreeMaterial m) {
+		if (m == null) return null;
+		if (m instanceof MeshBasicMaterial b) return b.map;
+		JsPropertyMap<Object> pm = Js.asPropertyMap(m);
+		Object u = pm.get("uniforms");
+		if (u == null) return Js.uncheckedCast(pm.get("map"));
+		Object e = Js.asPropertyMap(u).get("map");
+		return e == null ? null : Js.uncheckedCast(Js.asPropertyMap(e).get("value"));
+	}
+
 	public ThreeMaterial getGlow() {
 		if (glowMat == null) {
 			MeshBasicMaterialInit mbmi = new MeshBasicMaterialInit();
 			mbmi.alphaTest = 0.5f;
 			mbmi.side = 2;
 			mbmi.transparent = true;
-			if (!colorOnly) {
-				if (baseMaterial instanceof MeshBasicMaterial b) {
-					mbmi.map = b.map;
-				} else {
-					mbmi.map = Js.uncheckedCast(baseMaterial.uniforms.get("map").value);
-				}
-			}
+			if (!colorOnly) mbmi.map = mapOf(baseMaterial);
 			MeshBasicMaterial m = new MeshBasicMaterial(mbmi);
 			m.materialGroup = this;
 			if (applyColor) {
@@ -43,13 +54,7 @@ public class MaterialGroup {
 			glowMat.blendDst = WebGLRenderingContext.ONE;
 			glowMat.blending = 2;
 		}
-		if (!colorOnly) {
-			if (baseMaterial instanceof MeshBasicMaterial b) {
-				glowMat.map = b.map;
-			} else {
-				glowMat.map = Js.uncheckedCast(baseMaterial.uniforms.get("map").value);
-			}
-		}
+		if (!colorOnly) glowMat.map = mapOf(baseMaterial);
 		return glowMat;
 	}
 
@@ -58,12 +63,7 @@ public class MaterialGroup {
 		mbmi.alphaTest = 0.5f;
 		mbmi.side = 2;
 		mbmi.transparent = true;
-		if (!colorOnly) {
-			if (baseMaterial instanceof MeshBasicMaterial b)
-				mbmi.map = b.map;
-			else
-				mbmi.map = Js.uncheckedCast(baseMaterial.uniforms.get("map").value);
-		}
+		if (!colorOnly) mbmi.map = mapOf(baseMaterial);
 		MeshBasicMaterial m = new MeshBasicMaterial(mbmi);
 		m.color = color;
 		var mg = new MaterialGroup(baseMaterial);
@@ -81,7 +81,7 @@ public class MaterialGroup {
 
 	public void setColor(ThreeColor color) {
 		this.color = color;
-		this.colorMat.color = color;
+		if (this.colorMat != null) this.colorMat.color = color;
 		if (this.glowMat != null)
 			this.glowMat.color = color;
 	}

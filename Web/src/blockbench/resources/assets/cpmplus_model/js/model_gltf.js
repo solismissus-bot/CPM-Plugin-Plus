@@ -106,6 +106,10 @@
       }
     } else { try { g = JSON.parse(textOf(u8)); } catch (e) { fail(); } }
     if (!g || typeof g !== 'object' || !g.asset || !Array.isArray(g.nodes)) fail();
+    // a compressed mesh keeps its numbers only inside the extension: read as it is, the model came in empty (every vertex
+    // at 0, 0, 0) with no word about why
+    var packed = (g.extensionsUsed || []).concat(g.extensionsRequired || []).filter(function (x) { return /draco_mesh_compression|meshopt_compression/.test(String(x)); });
+    if (packed.length) { var ce = new Error(T('gltf.compressed')); ce.code = 'compressed'; throw ce; }
     var buffers = (g.buffers || []).map(function (b, i) {
       if (b.uri === undefined && i === 0 && bin) return bin;
       var m = /^data:[^;]*;base64,(.*)$/.exec(b.uri || '');
@@ -119,12 +123,25 @@
   function accessor(F, i) {
     var acc = F.g.accessors && F.g.accessors[i]; if (!acc) fail();
     var k = NCOMP[acc.type] || 1, n = acc.count || 0, out = new Float64Array(n * k);
-    if (acc.bufferView === undefined) return { a: out, n: n, k: k };
-    var bv = F.g.bufferViews[acc.bufferView], src = F.buffers[bv.buffer]; if (!src) fail();
-    var ct = acc.componentType, size = ct === 5126 || ct === 5125 ? 4 : ct === 5123 || ct === 5122 ? 2 : 1;
-    var stride = bv.byteStride || size * k, base = (bv.byteOffset || 0) + (acc.byteOffset || 0);
+    if (acc.bufferView !== undefined) readInto(F, out, acc.bufferView, acc.byteOffset, acc.componentType, !!acc.normalized, n, k);
+    // sparse: the listed elements replaced (a shape exported this way came in all at 0, 0, 0)
+    var sp = acc.sparse;
+    if (sp && sp.count > 0 && sp.indices && sp.values) {
+      var ix = new Float64Array(sp.count), vals = new Float64Array(sp.count * k);
+      readInto(F, ix, sp.indices.bufferView, sp.indices.byteOffset, sp.indices.componentType, false, sp.count, 1);
+      readInto(F, vals, sp.values.bufferView, sp.values.byteOffset, acc.componentType, !!acc.normalized, sp.count, k);
+      for (var s = 0; s < sp.count; s++) { var at = ix[s]; if (at >= 0 && at < n) for (var c2 = 0; c2 < k; c2++) out[at * k + c2] = vals[s * k + c2]; }
+    }
+    return { a: out, n: n, k: k };
+  }
+  /** n elements of k numbers from a bufferView (its stride) into out */
+  function readInto(F, out, view, offset, ct, norm2, n, k) {
+    var bv = F.g.bufferViews && F.g.bufferViews[view]; if (!bv) fail();
+    var src = F.buffers[bv.buffer]; if (!src) fail();
+    var size = ct === 5126 || ct === 5125 ? 4 : ct === 5123 || ct === 5122 ? 2 : 1;
+    var stride = bv.byteStride || size * k, base = (bv.byteOffset || 0) + (offset || 0);
     if (base + stride * Math.max(0, n - 1) + size * k > src.length) fail();
-    var dv = new DataView(src.buffer, src.byteOffset, src.length), norm2 = !!acc.normalized;
+    var dv = new DataView(src.buffer, src.byteOffset, src.length);
     for (var e = 0; e < n; e++) for (var c = 0; c < k; c++) {
       var o = base + e * stride + c * size, v;
       if (ct === 5126) v = dv.getFloat32(o, true);
@@ -135,7 +152,6 @@
       else { v = dv.getInt8(o); if (norm2) v = Math.max(-1, v / 127); }
       out[e * k + c] = v;
     }
-    return { a: out, n: n, k: k };
   }
 
   // =================================================================== nodes and poses
@@ -181,6 +197,14 @@
   }
 
   // =================================================================== glTF -> the converter's model description
+  /** sRGB 0..1 -> linear */
+  function lin(c) { return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); }
+  /** a UV through KHR_texture_transform (offset, rotation, scale) */
+  function xform(x, u, v) {
+    if (!x) return [u, v];
+    var s = x.scale || [1, 1], o = x.offset || [0, 0], r = x.rotation || 0, c = Math.cos(r), sn = Math.sin(r);
+    return [c * s[0] * u + sn * s[1] * v + o[0], -sn * s[0] * u + c * s[1] * v + o[1]];
+  }
   function srgb(c) { c = Math.max(0, Math.min(1, c)); return Math.round(255 * (c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(c, 1 / 2.4) - 0.055)); }
   /**
    * reads a .glb / .gltf (ArrayBuffer or Uint8Array) -> src {name, bones, meshes, textures, anims, skipped} (see
@@ -227,27 +251,40 @@
     var byId = {}; bones.forEach(function (b) { byId[b.id] = b; });
     // ---- pictures: the base colour picture of each material, or its colour
     var textures = [], imgTex = {}, matTex = {};
-    function imageTexture(ii) {
-      if (imgTex[ii] !== undefined) return imgTex[ii];
+    /** look = {wrap: [s, t] (sampler wrap modes), alpha (alphaMode), cut (alphaCutoff), factor (baseColorFactor)} */
+    function imageTexture(ii, look) {
+      var key = ii + '|' + JSON.stringify(look || {});
+      if (imgTex[key] !== undefined) return imgTex[key];
       var im = g.images && g.images[ii], url = null;
       if (im && im.bufferView !== undefined) {
         var bv = g.bufferViews[im.bufferView], b = F.buffers[bv.buffer];
         if (b) url = 'data:' + (im.mimeType || 'image/png') + ';base64,' + toB64(b.subarray(bv.byteOffset || 0, (bv.byteOffset || 0) + bv.byteLength));
       } else if (im && /^data:image\//.test(im.uri || '')) url = im.uri;
-      if (!url) return (imgTex[ii] = null);
-      textures.push({ name: String(im.name || 'picture ' + (ii + 1)), uvW: 1, uvH: 1, url: url, d: null });
-      return (imgTex[ii] = textures.length - 1);
+      // a picture in a file of its own: the model would come in grey without a word
+      else if (im && im.uri) { var ex = new Error(T('gltf.external')); ex.code = 'external'; throw ex; }
+      if (!url) return (imgTex[key] = null);
+      textures.push(Object.assign({ name: String(im.name || 'picture ' + (ii + 1)), uvW: 1, uvH: 1, url: url, d: null }, look || {}));
+      return (imgTex[key] = textures.length - 1);
     }
     function materialTexture(mi) {
       if (mi === undefined || mi === null) mi = -1;
       if (matTex[mi] !== undefined) return matTex[mi];
       var mat = mi >= 0 && g.materials ? g.materials[mi] : null, pbr = (mat && mat.pbrMetallicRoughness) || {};
       var bt = pbr.baseColorTexture, tx = bt && g.textures && g.textures[bt.index];
-      if (tx && tx.source !== undefined) { var t = imageTexture(tx.source); if (t !== null) return (matTex[mi] = { tex: t }); }
+      if (tx && tx.source !== undefined) {
+        // how the picture is read: the sampler's wrap (glTF default: repeat; UVs past 0..1 were clamped to the edge), the
+        // material's alpha (OPAQUE, the default, ignores it: its see-through pixels were holes), the colour factor
+        var smp = tx.sampler !== undefined && g.samplers ? g.samplers[tx.sampler] || {} : {}, mode = (mat && mat.alphaMode) || 'OPAQUE';
+        var look = { wrap: [smp.wrapS || 10497, smp.wrapT || 10497], alpha: mode };
+        if (mode === 'MASK') look.cut = mat.alphaCutoff !== undefined ? mat.alphaCutoff : 0.5;
+        var bf = pbr.baseColorFactor; if (bf && bf.some(function (v) { return Math.abs(v - 1) > 1e-6; })) look.factor = bf.slice(0, 4);
+        var t = imageTexture(tx.source, look);
+        if (t !== null) return (matTex[mi] = { tex: t, set: bt.texCoord || 0, xf: bt.extensions && bt.extensions.KHR_texture_transform });
+      }
       var f = pbr.baseColorFactor || [0.8, 0.8, 0.8, 1];
       // a colour: a one-pixel picture (the converter paints from pictures)
       textures.push({ name: String((mat && mat.name) || 'colour'), uvW: 1, uvH: 1, w: 1, h: 1, d: new Uint8ClampedArray([srgb(f[0]), srgb(f[1]), srgb(f[2]), 255]) });
-      return (matTex[mi] = { tex: textures.length - 1, flat: true });
+      return (matTex[mi] = { tex: textures.length - 1, flat: true, fac: pbr.baseColorFactor || null });
     }
     // ---- meshes: one per node primitive (triangles); a skinned one in the skin's space, a still one placed by its node
     var meshes = [], count = 0, skipped = { molang: 0, scale: 0, prims: 0 };
@@ -256,13 +293,19 @@
       var gm = g.meshes[nd.mesh], skin = nd.skin !== undefined ? skins[nd.skin] : null, holder = isJoint[ni] ? ni : jointParent(ni);
       (gm.primitives || []).forEach(function (pr, pi) {
         if ((pr.mode !== undefined && pr.mode !== 4) || pr.attributes.POSITION === undefined) { skipped.prims++; return; }
-        var pos = accessor(F, pr.attributes.POSITION), uv = pr.attributes.TEXCOORD_0 !== undefined ? accessor(F, pr.attributes.TEXCOORD_0) : null;
-        var idx = pr.indices !== undefined ? accessor(F, pr.indices) : null, mt = materialTexture(pr.material), pre = 'g' + ('00000' + (count++).toString(36)).slice(-5);
+        var mt = materialTexture(pr.material), uvA = pr.attributes['TEXCOORD_' + (mt.set || 0)];
+        var pos = accessor(F, pr.attributes.POSITION), uv = uvA !== undefined ? accessor(F, uvA) : null;
+        var idx = pr.indices !== undefined ? accessor(F, pr.indices) : null, pre = 'g' + ('00000' + (count++).toString(36)).slice(-5);
+        // vertex colours on a material without a picture: every triangle its mean colour, one pixel each in a strip
+        var vcol = mt.flat && pr.attributes.COLOR_0 !== undefined ? accessor(F, pr.attributes.COLOR_0) : null, strip = null;
         // a skinned mesh: in the skin's bind space (scaled like its joints), else placed by its node
         var kv = skin ? (skin.__k || 1) : 1, place = skin ? [C4[0] * kv, 0, 0, 0, 0, C4[5] * kv, 0, 0, 0, 0, C4[10] * kv, 0, 0, 0, 0, 1] : rest[ni], vertices = {}, uvs = {};
+        // a mirrored node (negative scale): the glTF rule turns its triangles round, or every face shows its back (the
+        // front of a plane came out on the back)
+        var m = place, flipW = m[0] * (m[5] * m[10] - m[9] * m[6]) - m[4] * (m[1] * m[10] - m[9] * m[2]) + m[8] * (m[1] * m[6] - m[5] * m[2]) < 0;
         for (var v = 0; v < pos.n; v++) {
           var k = 'v' + v; vertices[k] = point(place, [pos.a[v * 3], pos.a[v * 3 + 1], pos.a[v * 3 + 2]]);
-          uvs[k] = mt.flat || !uv ? [0.5, 0.5] : [uv.a[v * 2], uv.a[v * 2 + 1]];
+          uvs[k] = mt.flat || !uv ? [0.5, 0.5] : xform(mt.xf, uv.a[v * 2], uv.a[v * 2 + 1]);
         }
         // weights: the skin's joints (up to 8 per vertex), or the whole primitive on the joint that holds it
         if (skin) {
@@ -280,11 +323,25 @@
         }
         var faces = [], nIdx = idx ? idx.n : pos.n;
         for (var f = 0; f + 2 < nIdx; f += 3) {
-          var a = idx ? idx.a[f] : f, b2 = idx ? idx.a[f + 1] : f + 1, c2 = idx ? idx.a[f + 2] : f + 2, ks = ['v' + a, 'v' + b2, 'v' + c2], fu = {};
+          var a = idx ? idx.a[f] : f, b2 = idx ? idx.a[f + 1] : f + 1, c2 = idx ? idx.a[f + 2] : f + 2, ks = flipW ? ['v' + a, 'v' + c2, 'v' + b2] : ['v' + a, 'v' + b2, 'v' + c2], fu = {};
           if (!vertices[ks[0]] || !vertices[ks[1]] || !vertices[ks[2]]) continue;
           ks.forEach(function (kk) { fu[kk] = uvs[kk]; });
+          if (vcol) {
+            if (!strip) strip = [];
+            var tri3 = [a, b2, c2], rgb = [0, 1, 2].map(function (ch) { var sum = 0; tri3.forEach(function (vi) { sum += vcol.a[vi * vcol.k + ch]; }); return sum / 3; });
+            var px = strip.length;
+            // the material's colour factor (none: 1, not the grey a part without colour gets) times the vertex colour
+            strip.push([0, 1, 2].map(function (ch) { return srgb((mt.fac ? mt.fac[ch] : 1) * rgb[ch]); }));
+            ks.forEach(function (kk) { fu[kk] = [px + 0.5, 0.5]; });
+          }
           // the half turn mirrors nothing (two axes flip): the winding stays
           faces.push({ v: ks, uv: fu, tex: mt.tex });
+        }
+        if (strip && strip.length) {
+          var sd = new Uint8ClampedArray(strip.length * 4);
+          strip.forEach(function (c, i) { sd[i * 4] = c[0]; sd[i * 4 + 1] = c[1]; sd[i * 4 + 2] = c[2]; sd[i * 4 + 3] = 255; });
+          textures.push({ name: String(nd.name || gm.name || 'colours'), uvW: strip.length, uvH: 1, w: strip.length, h: 1, d: sd });
+          var sti = textures.length - 1; faces.forEach(function (fc) { fc.tex = sti; });
         }
         meshes.push({ id: 'gltf' + ni + '_' + pi, name: String(nd.name || gm.name || 'mesh') + (gm.primitives.length > 1 ? '_' + (pi + 1) : ''), pre: pre, origin: [0, 0, 0], rotation: [0, 0, 0], chain: [], vertices: vertices, faces: faces, visible: true, colour: 0xb0b0b0 });
       });

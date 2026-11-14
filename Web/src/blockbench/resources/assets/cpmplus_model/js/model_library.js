@@ -163,6 +163,20 @@
     return Object.assign({}, t, { box: false, off: [0, 0], faces: t.faces.map(function (f) { return Object.assign({}, f, { rel: [0, 0, f.rel[2] - f.rel[0], f.rel[3] - f.rel[1]] }); }) });
   }
   /**
+   * a painting (UV units of a 64 skin = model units) for a sheet whose skin layout is us UV units per model unit (an HD
+   * skin from the CPM editor: 8): per-face UV, every rect us times bigger - the same share of the sheet as on a 64 skin,
+   * the picture drawn with the sheet's pixels. New objects: the item's own spec is never changed.
+   */
+  function forSheet(t, us) {
+    if (!t || !(us > 1)) return t;
+    var p = perFaceOf(t);
+    return Object.assign({}, p, { faces: p.faces.map(function (f) {
+      var o = Object.assign({}, f, { rel: f.rel.map(function (v) { return v * us; }) });
+      if (Array.isArray(f.sub)) o.sub = f.sub.map(function (v) { return v * us; });
+      return o;
+    }) });
+  }
+  /**
    * a painting mirrored to the other side (as per-face UV): east / west swap, every face flips left-right (a face
    * whose UV is turned 90 / 270 degrees flips along the texture's other axis)
    */
@@ -541,8 +555,9 @@
   /** faces with the same picture key share one area (every feather of a kind: one picture on the skin) */
   function shareKey(f) { return f.key ? f.key + '|' + (f.rel[2] - f.rel[0]) + 'x' + (f.rel[3] - f.rel[1]) : null; }
   function planPaint(list, tex) {
-    var tx = X(), map = tx.occupancy(tex), shared = {};
+    var tx = X(), map = tx.occupancy(tex), shared = {}, us = tx.unitScale(tex);
     return list.map(function (t) {
+      t = forSheet(t, us);
       if (t.box) {
         var at = tx.allocShape(map, t.faces.map(function (f) { return f.rel; }));
         if (at) return { at: at };
@@ -586,12 +601,14 @@
   /** the model's skin colour [r, g, b] (null = no usable texture / no skin-like pixels there) */
   function skinTone(tex) {
     try {
-      var tx = X(), I = tx.uvInfo(tex), cv = tex.getActiveCanvas ? tex.getActiveCanvas().canvas : tex.canvas; if (!cv) return null;
-      var g = cv.getContext('2d'), px = [];
+      // what the skin shows (every layer)
+      var tx = X(), I = tx.uvInfo(tex), cv = tx.canvasOf(tex); if (!cv) return null;
+      // skin units -> texture pixels: the layout's scale (an HD skin from the CPM editor: 8 UV units per skin unit)
+      var g = cv.getContext('2d'), px = [], us = tx.unitScale(tex), kx = I.sx * us, ky = I.sy * us;
       // [x0, y0, x1, y1] in skin units: the cheeks (left / right of the mouth), the head's right and left sides, the
       // bottoms of the hands (right arm classic / slim, left arm) - all of them: a mask over the face must not decide it
       [[9, 13, 11, 15], [13, 13, 15, 15], [1, 12, 7, 16], [17, 12, 23, 16], [48, 16, 52, 20], [47, 16, 50, 20], [40, 48, 44, 52]].forEach(function (a) {
-        var x0 = Math.round(a[0] * I.sx), y0 = Math.round(a[1] * I.sy), w = Math.max(1, Math.round((a[2] - a[0]) * I.sx)), h = Math.max(1, Math.round((a[3] - a[1]) * I.sy));
+        var x0 = Math.round(a[0] * kx), y0 = Math.round(a[1] * ky), w = Math.max(1, Math.round((a[2] - a[0]) * kx)), h = Math.max(1, Math.round((a[3] - a[1]) * ky));
         if (x0 + w > cv.width || y0 + h > cv.height) return;
         var d = g.getImageData(x0, y0, w, h).data;
         for (var i = 0; i < d.length; i += 4) if (d[i + 3] > 200) px.push([d[i], d[i + 1], d[i + 2]]);
@@ -628,9 +645,10 @@
   }
   /** points the new cubes at their areas and writes their pixels (inside the undo edit) -> {before, after} blocks */
   function paint(list, plans, tex, tone) {
-    var tx = X(), I = tx.uvInfo(tex), ops = [], written = {};
+    var tx = X(), I = tx.uvInfo(tex), ops = [], written = {}, us = tx.unitScale(tex);
     list.forEach(function (e, i) {
-      var c = e.cube, p = plans[i], t = p.perFace ? perFaceOf(e.tex) : e.tex;
+      // the same sheet scale planPaint used (the plan's spots are for those rects)
+      var c = e.cube, p = plans[i], t = forSheet(p.perFace ? perFaceOf(e.tex) : e.tex, us);
       if (t.box) {
         c.box_uv = true; c.uv_offset = [p.at[0] + t.off[0], p.at[1] + t.off[1]];
         try { if (typeof c.updateUV === 'function') c.updateUV(); } catch (x) { }
@@ -744,16 +762,20 @@
    */
   /** how many texture pixels per UV unit the item's pictures were drawn with (0 = no HD pictures) */
   function hdOf(item) { return Number(item && item.hd) || 0; }
-  /** the item has HD pictures and the skin has fewer pixels than they were drawn with */
+  /** texture pixels per skin unit (model unit): pixels per UV unit times the layout's scale */
+  function pxPerUnit(tex) { return X().density(tex) * X().unitScale(tex); }
+  /** the item has HD pictures and the skin has fewer pixels per skin unit than they were drawn with */
   function wantsHD(item) {
     var k = hdOf(item); if (!k) return false;
     var tex = X().mainTexture();
-    return !!tex && X().density(tex) < k - 1e-6;
+    return !!tex && pxPerUnit(tex) < k - 1e-6;
   }
+  /** Textura em HD for pictures drawn with k pixels per skin unit (the pixels per UV unit that gives) */
+  function hdFor(tex, k) { return k / X().unitScale(tex); }
   /** the no-room question with the sizes: skin area now -> doubled, and the texture's pixels after it (with HD) */
   function noRoomText(item, o) {
     var tex = X().mainTexture(), uv = tex ? tex.uv_width || 64 : 64, dens = tex ? Math.max(1, tex.width / uv) : 1;
-    if (item && o && o.hd !== false && wantsHD(item)) dens = Math.max(dens, hdOf(item));
+    if (item && o && o.hd !== false && wantsHD(item)) dens = Math.max(dens, hdFor(tex, hdOf(item)));
     var px = Math.round(uv * 2 * dens);
     return T('lib.noroom.ask', uv, uv * 2, px + '×' + px);
   }
@@ -786,7 +808,7 @@
     }
     // o.hd: the texture first gets the pixels the pictures were drawn with - after the room check (UV units: the plan
     // stays right), as its own undo step (Ctrl+Z once takes the part out, twice gives the texture its old size back)
-    if (o.hd && painted.length && wantsHD(item)) tx.makeHD(tex, hdOf(item));
+    if (o.hd && painted.length && wantsHD(item)) tx.makeHD(tex, hdFor(tex, hdOf(item)));
     var out = { cubes: [], groups: [], tex: [], byAid: {}, colours: colours }, tops = [], px = { before: [], after: [] }, anims = [];
     var wrapName = slug(itemName(item)) || 'part', withAnims = o.anims !== false && animCount(item) > 0 && !!G.Animation;
     function aspects(cubes, groups, an) {
@@ -1680,7 +1702,7 @@
   api.open = openLibrary; api.openSave = openSave; api.dialog = function () { return dlg; }; api.saveDialog = function () { return sdlg; };
   api.fromBBModel = fromBBModel; api.bbGroups = bbGroups; api.openBBPicker = openBBPicker; api.importBB = importBB; api.bbDialog = function () { return bdlg; };
   api.guessAnimType = guessAnimType; api.animCount = animCount;
-  api.hdOf = hdOf; api.wantsHD = wantsHD; api.skinTone = skinTone; api.toneImg = toneImg; api.TONE_REF = TONE_REF; api.shrink = shrink; api.sideName = sideName; api.planPaint = planPaint;
+  api.hdOf = hdOf; api.wantsHD = wantsHD; api.pxPerUnit = pxPerUnit; api.hdFor = hdFor; api.forSheet = forSheet; api.skinTone = skinTone; api.toneImg = toneImg; api.TONE_REF = TONE_REF; api.shrink = shrink; api.sideName = sideName; api.planPaint = planPaint;
   api.view = function () { return { tab: view.tab, pick: view.pick ? view.pick.id : null, user: view.user.length, where: view.where }; };
   api.pick = function (id) { pick(find(id)); return !!view.pick; };
   api.refreshUser = refreshUser;

@@ -253,13 +253,33 @@
     return ATTRS.filter(function (a) { return !CPM_ATTRS[a] || M.isCpm(); });
   }
   function boxOf(c) { var lo = [], hi = []; for (var i = 0; i < 3; i++) { lo.push(Math.min(c.from[i], c.to[i])); hi.push(Math.max(c.from[i], c.to[i])); } return { lo: lo, hi: hi }; }
+  /**
+   * gives a cube or a group a new pivot WITHOUT moving it on screen: a turned part is drawn turned around its pivot, so
+   * its coordinates are shifted by what the turn makes of the pivot's move (what Blockbench's own pivot tool does;
+   * beta39: the pivot was just overwritten and parts that were already turned jumped)
+   */
+  function setPivot(t, np) {
+    var q = M.nodeQuat(t), d = [t.origin[0] - np[0], t.origin[1] - np[1], t.origin[2] - np[2]];
+    if (q && (d[0] || d[1] || d[2])) {
+      var v = M.V3(d[0], d[1], d[2]).applyQuaternion(q.clone().invert()), sh = [M.snap(v.x - d[0]), M.snap(v.y - d[1]), M.snap(v.z - d[2])];
+      if (M.isGroup(t)) (t.children || []).forEach(function (k) { if (M.isGroup(k)) M.shiftGroup(k, sh); else if (M.isCube(k)) M.shiftCube(k, sh); else if (k.origin) for (var j = 0; j < 3; j++) k.origin[j] += sh[j]; });
+      else if (t.from && t.to) for (var i = 0; i < 3; i++) { t.from[i] = M.snap(t.from[i] + sh[i]); t.to[i] = M.snap(t.to[i] + sh[i]); }
+    }
+    for (var k2 = 0; k2 < 3; k2++) t.origin[k2] = M.snap(np[k2]);
+  }
   /** copies the checked attributes of src onto every target (one undo entry); returns how many targets changed */
   function copyAttrs(src, targets, which) {
     which = which || {};
     targets = targets.filter(function (t) { return t !== src; });
     if (!src || !targets.length) throw new Error(T('need.two'));
     var cubes = targets.filter(M.isCube), groups = targets.filter(M.isGroup);
-    M.edit(T('copy'), { elements: cubes, groups: groups, outliner: true }, function () {
+    // a group that gets a new pivot has its content shifted to stay in place: all of it is in the undo step
+    var undoCubes = cubes.slice(), undoGroups = groups.slice();
+    if (which.pivot) {
+      M.cubesOf(groups).forEach(function (c) { if (undoCubes.indexOf(c) < 0) undoCubes.push(c); });
+      M.groupsOf(groups).forEach(function (g) { if (undoGroups.indexOf(g) < 0) undoGroups.push(g); });
+    }
+    M.edit(T('copy'), { elements: undoCubes, groups: undoGroups, outliner: true }, function () {
       targets.forEach(function (t) {
         var sameKind = M.isCube(t) === M.isCube(src), cubes2 = sameKind && M.isCube(t);
         if (which.rotation && t.rotation && src.rotation) for (var i = 0; i < 3; i++) t.rotation[i] = src.rotation[i];
@@ -275,9 +295,13 @@
         // after the size: the pivot goes to the same point of the (new) box, e.g. the bottom middle of every feather
         if (which.pivot && t.origin && src.origin) {
           if (cubes2) {
-            var bs = boxOf(src), bt = boxOf(t);
-            for (var k = 0; k < 3; k++) { var span = bs.hi[k] - bs.lo[k], f = span ? (src.origin[k] - bs.lo[k]) / span : 0.5; t.origin[k] = M.snap(bt.lo[k] + f * (bt.hi[k] - bt.lo[k])); }
-          } else for (var j = 0; j < 3; j++) t.origin[j] = src.origin[j];
+            // the point of the target's own box (as it is drawn now, turned around its old pivot)
+            var bs = boxOf(src), bt = boxOf(t), P = [];
+            for (var k = 0; k < 3; k++) { var span = bs.hi[k] - bs.lo[k], f = span ? (src.origin[k] - bs.lo[k]) / span : 0.5; P.push(bt.lo[k] + f * (bt.hi[k] - bt.lo[k])); }
+            var tq = M.nodeQuat(t), np = P;
+            if (tq) { var w = M.V3(P[0] - t.origin[0], P[1] - t.origin[1], P[2] - t.origin[2]).applyQuaternion(tq); np = [t.origin[0] + w.x, t.origin[1] + w.y, t.origin[2] + w.z]; }
+            setPivot(t, np);
+          } else setPivot(t, src.origin);
         }
         if (!cubes2) return;
         if (which.inflate) t.inflate = src.inflate || 0;

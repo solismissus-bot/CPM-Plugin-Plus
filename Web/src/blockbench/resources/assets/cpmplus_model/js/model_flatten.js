@@ -52,6 +52,15 @@
       var v = [pos.getX(quad + q) + c.origin[0], pos.getY(quad + q) + c.origin[1], pos.getZ(quad + q) + c.origin[2]];
       P.push([v[b1], v[b2]]); U.push([uv.getX(quad + q) * W, (1 - uv.getY(quad + q)) * H]);
     }
+    // Blockbench draws a box-UV face pulled 1/64 of a UV unit in on every side (against bleeding): the face's own
+    // pixels are the ones without that margin (on a skin with 32 px per unit the margin is half a pixel and the face
+    // was refused as 'not flat')
+    if (c.box_uv) {
+      var I0 = MT.uvInfo(tex), ex = I0.sx / 64, ey = I0.sy / 64;
+      var mnx = Math.min(U[0][0], U[1][0], U[2][0], U[3][0]), mxx = Math.max(U[0][0], U[1][0], U[2][0], U[3][0]);
+      var mny = Math.min(U[0][1], U[1][1], U[2][1], U[3][1]), mxy = Math.max(U[0][1], U[1][1], U[2][1], U[3][1]);
+      U.forEach(function (u) { u[0] += Math.abs(u[0] - mnx) < Math.abs(u[0] - mxx) ? -ex : ex; u[1] += Math.abs(u[1] - mny) < Math.abs(u[1] - mxy) ? -ey : ey; });
+    }
     // affine map from the plane to the texture: 3 corners (origin, along b1, along b2)
     var lo1 = Math.min(P[0][0], P[1][0], P[2][0], P[3][0]), hi1 = Math.max(P[0][0], P[1][0], P[2][0], P[3][0]);
     var lo2 = Math.min(P[0][1], P[1][1], P[2][1], P[3][1]), hi2 = Math.max(P[0][1], P[1][1], P[2][1], P[3][1]);
@@ -72,8 +81,8 @@
   }
 
   // =================================================================== the plan
-  // lang: flatten.stay.{notflat|colourbase|overhang|shared|turned|glow|tinted|texture|thick|base}
-  var REASONS = ['notflat', 'colourbase', 'overhang', 'shared', 'turned', 'glow', 'tinted', 'texture', 'thick', 'base'];
+  // lang: flatten.stay.{notflat|colourbase|overhang|shared|turned|glow|glowbase|tinted|texture|thick|base|hidden|locked|moves|offgrid}
+  var REASONS = ['notflat', 'colourbase', 'overhang', 'shared', 'turned', 'glow', 'glowbase', 'tinted', 'texture', 'thick', 'hidden', 'locked', 'moves', 'offgrid', 'base'];
   var RANK = { notflat: 0, overhang: 1, colourbase: 2, thick: 3, tinted: 4 };
   /**
    * o = {cubes, thick (max px), quiet (cubes that are not thin at all are not listed)} -> {jobs: [{cube, target, face,
@@ -81,7 +90,7 @@
    */
   function plan(o) {
     var maxT = Math.max(0.0625, Number(o.thick) || 1), cubes = (o.cubes || []).filter(function (c) { return M.isCube(c) && c.export !== false; });
-    var going = cubes.slice(), stay = {}, jobs = [], texture = null;
+    var going = cubes.slice(), stay = {}, jobs = [], texture = null, liveCache = new Map();
     REASONS.forEach(function (r) { stay[r] = []; });
     function keep(c, why) { stay[why].push(c); var i = going.indexOf(c); if (i >= 0) going.splice(i, 1); }
     cubes.slice().forEach(function (c) {
@@ -93,6 +102,10 @@
       var b = vbox(c), dims = [b.hi[0] - b.lo[0], b.hi[1] - b.lo[1], b.hi[2] - b.lo[2]];
       // not thin at all: not a detail (the whole model: not even listed)
       if (Math.min(dims[0], dims[1], dims[2]) > maxT + 1e-6) { if (o.quiet) { going.splice(going.indexOf(c), 1); return; } return keep(c, 'thick'); }
+      // not shown in Blockbench (eye closed) or locked: the user is not looking at it / said hands off (beta39: these
+      // were painted into the face and deleted like any other detail)
+      if (c.visibility === false) return keep(c, 'hidden');
+      if (c.locked) return keep(c, 'locked');
     });
     // the targets: unturned cubes that are not going away
     var targets = M.allCubes().filter(function (t) { return going.indexOf(t) < 0 && t.visibility !== false && !turnedChain(t) && !(t.rotation && (t.rotation[0] || t.rotation[1] || t.rotation[2])); });
@@ -121,6 +134,11 @@
         });
       });
       if (!best) return keep(c, why);
+      // a detail the game moves, shows or hides apart from the face below (an eyelid of a blink, a face of the
+      // expressions kit, a part with its own animation) must stay a part
+      if (!M.rigidWith(c, best.target, liveCache)) return keep(c, 'moves');
+      // the face below glows and the detail does not: as paint it would glow too
+      if (best.target.cpm_glow) return keep(c, 'glowbase');
       var map = faceMap(best.target, best.face);
       // the mesh must agree with the face's UV data (never paint somewhere else)
       var pr = map && pxRect(best.target, best.face);
@@ -130,7 +148,11 @@
       // the decal's own look: its colour, or its outer face's pixels
       var src = null;
       if (painted(c)) { src = faceMap(c, best.face); if (!src) return keep(c, 'notflat'); }
-      jobs.push({ cube: c, target: best.target, face: best.face, map: map, src: src, colour: recolour(c), out: best.out });
+      var job = { cube: c, target: best.target, face: best.face, map: map, src: src, colour: recolour(c), out: best.out };
+      // the detail must cover whole pixels of the face: thinner than a pixel, or half a pixel off the grid, it was
+      // deleted with nothing painted (or painted 4 pixels for 1). It stays; 'Textura em HD' gives the face the pixels
+      if (!onGrid(job)) return keep(c, 'offgrid');
+      jobs.push(job);
     });
     // the face's pixels must belong to that face only (other parts sharing them would change too)
     if (texture) {
@@ -152,6 +174,12 @@
     var tex = faceTex(c, k), I = MT.uvInfo(tex);
     var x0 = Math.min(f.uv[0], f.uv[2]) * I.sx, x1 = Math.max(f.uv[0], f.uv[2]) * I.sx, y0 = Math.min(f.uv[1], f.uv[3]) * I.sy, y1 = Math.max(f.uv[1], f.uv[3]) * I.sy;
     return x1 - x0 > 1e-6 && y1 - y0 > 1e-6 ? [Math.floor(x0 + 1e-6), Math.floor(y0 + 1e-6), Math.ceil(x1 - 1e-6), Math.ceil(y1 - 1e-6)] : null;
+  }
+  /** the decal covers whole pixels of the target face: its corners fall on pixel corners and it is at least 1 px */
+  function onGrid(j) {
+    var b = vbox(j.cube), m = j.map, a = m.uv(b.lo[m.b1], b.lo[m.b2]), z = m.uv(b.hi[m.b1], b.hi[m.b2]);
+    function whole(v) { return Math.abs(v - Math.round(v)) < 0.02; }
+    return whole(a[0]) && whole(a[1]) && whole(z[0]) && whole(z[1]) && Math.abs(z[0] - a[0]) > 0.5 && Math.abs(z[1] - a[1]) > 0.5;
   }
   /** texture px rect (on the target face) covered by a job's decal */
   function footRect(j) {

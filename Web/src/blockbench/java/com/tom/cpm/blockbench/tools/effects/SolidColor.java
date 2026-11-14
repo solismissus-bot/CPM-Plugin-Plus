@@ -19,6 +19,7 @@ import com.tom.cpm.blockbench.proxy.Cube.CubeFace;
 import com.tom.cpm.blockbench.proxy.Group;
 import com.tom.cpm.blockbench.proxy.Menu;
 import com.tom.cpm.blockbench.proxy.OutlinerElement;
+import com.tom.cpm.blockbench.proxy.Project;
 import com.tom.cpm.blockbench.proxy.Texture;
 import com.tom.cpm.blockbench.proxy.Undo.UndoData;
 import com.tom.cpm.blockbench.proxy.ext.W5EffectsNatives;
@@ -312,6 +313,8 @@ public final class SolidColor {
 		if (px == null)return a.exclude("notLoaded");
 		if (!uuid.equals(sheetTextureUuid(sheetOf(c))))return a.exclude("otherTexture");
 		double[] r = rects(c, t, px);
+		// CPM+ : a face on a CPM animated-texture area plays frames in game: as one colour it would stop
+		if (inAnimatedArea(c, r))return a.exclude("animated");
 		JsPropertyMap<Object> s = scan(px, r, W5EffectsNatives.frames(t));
 		a.pixels = (int) Js.asDouble(s.get("pixels"));
 		a.colors = (int) Js.asDouble(s.get("distinct"));
@@ -322,6 +325,34 @@ public final class SolidColor {
 		a.status = a.colors == 1 ? Status.CANDIDATE : Status.MULTI;
 		if (a.status == Status.MULTI)a.reason = "multi";
 		return a;
+	}
+
+	/**
+	 * CPM+ : a face rect (pixels, x0 y0 x1 y1 ...) over a CPM animated-texture area of the cube's sheet (cpm_data
+	 * tex.&lt;sheet&gt;.anim: 'start' + 'size', image pixels; the frames are copied there in game)
+	 */
+	private static boolean inAnimatedArea(Cube c, double[] r) {
+		try {
+			Map<String, Object> m = Project.getData().animTex.get(sheetOf(c));
+			Object l = m == null ? null : m.get("anim");
+			if (!(l instanceof List))return false;
+			for (Object o : (List<?>) l) {
+				double[] st = xy(o, "start"), sz = xy(o, "size");
+				if (st == null || sz == null)continue;
+				for (int i = 0; i + 3 < r.length; i += 4)
+					if (r[i] < st[0] + sz[0] && r[i + 2] > st[0] && r[i + 1] < st[1] + sz[1] && r[i + 3] > st[1])return true;
+			}
+		} catch (Throwable e) {
+		}
+		return false;
+	}
+
+	private static double[] xy(Object map, String key) {
+		if (!(map instanceof Map))return null;
+		Object v = ((Map<?, ?>) map).get(key);
+		if (!(v instanceof Map))return null;
+		Object x = ((Map<?, ?>) v).get("x"), y = ((Map<?, ?>) v).get("y");
+		return x instanceof Number && y instanceof Number ? new double[] {((Number) x).doubleValue(), ((Number) y).doubleValue()} : null;
 	}
 
 	private static boolean hasExtrudeData(Cube c) {

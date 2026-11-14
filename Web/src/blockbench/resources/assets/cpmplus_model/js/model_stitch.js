@@ -74,12 +74,31 @@
     var up = items.map(function (x, i) { return i; }), rects = items.map(function (x) { return rectOf(x.f); });
     function root(i) { while (up[i] !== i) { up[i] = up[up[i]]; i = up[i]; } return i; }
     function join(a, b) { var ra = root(a), rb = root(b); if (ra !== rb) up[ra] = rb; }
-    for (var i = 0; i < items.length; i++) for (var j = i + 1; j < items.length; j++) {
-      if (items[i].cube === items[j].cube && boxMove.get(items[i].cube)) { join(i, j); continue; }
-      if (items[i].tex !== items[j].tex) continue;
-      var a = rects[i], b = rects[j];
-      if (a[0] <= b[2] + EPS && b[0] <= a[2] + EPS && a[1] <= b[3] + EPS && b[1] <= a[3] + EPS) join(i, j);
-    }
+    // (every face against every other face took 25 s on a model of 7000 painted cubes: the same answer from a grid)
+    // the faces of a box-UV cube that moves as a whole
+    var lastOf = new Map();
+    items.forEach(function (x, i) { if (!boxMove.get(x.cube)) return; var p = lastOf.get(x.cube); if (p !== undefined) join(p, i); lastOf.set(x.cube, i); });
+    // same texture, touching or overlapping: only rects that meet in a grid cell are compared, each pair once, and the
+    // very same rect again (twins, repeated parts) is joined right away
+    var CS = 8, grids = new Map(), seenWith = new Int32Array(items.length).fill(-1);
+    items.forEach(function (x, i) {
+      var g = grids.get(x.tex); if (!g) { g = { cells: new Map(), same: new Map() }; grids.set(x.tex, g); }
+      var a = rects[i], rk = a.join(','), f = g.same.get(rk);
+      if (f !== undefined) { join(f, i); return; }
+      g.same.set(rk, i);
+      var x1 = Math.floor((a[0] - EPS) / CS), y1 = Math.floor((a[1] - EPS) / CS), x2 = Math.floor((a[2] + EPS) / CS), y2 = Math.floor((a[3] + EPS) / CS);
+      for (var cy = y1; cy <= y2; cy++) for (var cx = x1; cx <= x2; cx++) {
+        var key = cx + ',' + cy, list = g.cells.get(key);
+        if (!list) { g.cells.set(key, [i]); continue; }
+        for (var k = 0; k < list.length; k++) {
+          var j = list[k]; if (seenWith[j] === i) continue; seenWith[j] = i;
+          if (root(i) === root(j)) continue;
+          var b = rects[j];
+          if (a[0] <= b[2] + EPS && b[0] <= a[2] + EPS && a[1] <= b[3] + EPS && b[1] <= a[3] + EPS) join(i, j);
+        }
+        list.push(i);
+      }
+    });
     var groups = {}, order = [];
     items.forEach(function (x, i) { var r = root(i); if (!groups[r]) { groups[r] = []; order.push(r); } groups[r].push(i); });
     return order.map(function (r) {
@@ -102,17 +121,13 @@
   }
   /** the first free w * h spot (top left first) on a grid of 'step' units; marks it taken; null = no room */
   function allocAligned(map, w, h, step) {
-    var W = map.W, H = map.H, occ = map.occ;
-    if (w > W || h > H) return null;
+    if (w > map.W || h > map.H) return null;
     if (w <= 0 || h <= 0) return [0, 0];
-    var S = new Int32Array((W + 1) * (H + 1));
-    for (var y = 0; y < H; y++) { var row = 0; for (var x = 0; x < W; x++) { row += occ[y * W + x]; S[(y + 1) * (W + 1) + x + 1] = S[y * (W + 1) + x + 1] + row; } }
-    for (var y0 = 0; y0 + h <= H; y0 += step) for (var x0 = 0; x0 + w <= W; x0 += step) {
-      if (S[(y0 + h) * (W + 1) + x0 + w] - S[y0 * (W + 1) + x0 + w] - S[(y0 + h) * (W + 1) + x0] + S[y0 * (W + 1) + x0]) continue;
-      for (var yy = y0; yy < y0 + h; yy++) for (var xx = x0; xx < x0 + w; xx++) occ[yy * W + xx] = 1;
-      return [x0, y0];
-    }
-    return null;
+    // the search table of the map is built once and kept up to date (model_texture finder), not rebuilt per island
+    var F = map.finder || (map.finder = MT().finder(map.occ, map.W, map.H)), cells = [[0, 0, w, h]];
+    var at = F.find(cells, w, h, step);
+    if (at) F.mark(cells, at[0], at[1]);
+    return at;
   }
   /**
    * -> {skin, used (textures that move), unused (removed), keep (CPM sheets that stay), bad: {anim|odd: [names]}, islands
@@ -319,16 +334,22 @@
   function apply(p) {
     if (!p || !p.skin || !p.fits) return null;
     var skin = p.skin, gone = p.used.concat(p.unused), before = snapshot(skin), after = null;
-    var aspects = { elements: p.cubes.slice(), textures: [skin].concat(gone), bitmap: true };
+    // a grown skin: the body the game draws itself becomes cubes first (model_texture.ownBody), with the size it has now
+    var a0 = MT().animSnapshot();
+    var own = p.grow ? MT().vanillaBody(skin) : [], body = own.filter(function (c) { return p.cubes.indexOf(c) < 0; }), shells = [];
+    var aspects = { elements: p.cubes.concat(body), textures: [skin].concat(gone), bitmap: true, outliner: own.length > 0 };
     M.edit(T('stitch'), aspects, function () {
-      if (p.m > 1) scaleSkin(skin, p.m);
+      shells = MT().ownBody(skin, own);
+      // the skin's animated-texture areas (pixels) grow with it
+      if (p.m > 1) { scaleSkin(skin, p.m); MT().scaleAnimTex(skin, p.m); }
       if (p.grow) growSkin(skin, 1 << p.grow);
       writeBlocks(skin, blocks(p));
       remap(p);
       gone.forEach(function (t) { t.remove(true); });
       refreshTexture(skin);
       after = snapshot(skin);
-    }, function () { return { elements: p.cubes.slice(), textures: [skin], bitmap: true }; });
+    }, function () { return { elements: p.cubes.concat(body, shells), textures: [skin], bitmap: true, outliner: own.length > 0 }; });
+    MT().bindAnimTex(a0);
     var H = G.Undo && G.Undo.history, entry = H && H[H.length - 1];
     if (entry) steps.set(entry, { tex: skin, before: before, after: after });
     try { if (typeof skin.select === 'function') skin.select(); } catch (e) { }

@@ -165,6 +165,7 @@
   "cpmplus.art.as.intro": "A first pass of light and shadow, worked out from the shape of the model (rest pose, no animation). It lightens and darkens what is already painted, in warm-light / cool-shadow tones or in the tones the texture already has. Then just touch it up by hand. The preview shows on the model; nothing really changes until Confirm.",
   "cpmplus.art.as.noCubes": "No textured cube face to shade.",
   "cpmplus.art.as.count": "%s pixel(s) change (of %s on the faces).",
+  "cpmplus.art.as.big": "Big model (%s pixels on the faces): the preview starts off so the window does not freeze. Tick 'Show on the model' to check, or just confirm.",
   "cpmplus.art.as.scope": "Parts",
   "cpmplus.art.as.scope.selected": "The selected ones",
   "cpmplus.art.as.scope.all": "The whole model",

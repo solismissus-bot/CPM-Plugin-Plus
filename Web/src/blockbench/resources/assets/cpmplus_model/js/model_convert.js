@@ -567,11 +567,25 @@
     var two = back > 0 && front > 0 && Math.min(back, front) * 4 >= Math.max(back, front);
     return { loc: loc, lo: lo, wM: wM, hM: hM, W: W, H: H, two: two, sc: sc, d: d };
   }
+  /** a pixel index through a glTF wrap mode (10497 repeat, 33648 mirrored repeat, else / none: clamped to the edge) */
+  function wrapI(x, n, mode) {
+    if (mode === 10497) return ((x % n) + n) % n;
+    if (mode === 33648) { var p = ((x % (2 * n)) + 2 * n) % (2 * n); return p < n ? p : 2 * n - 1 - p; }
+    return x < 0 ? 0 : x >= n ? n - 1 : x;
+  }
+  function toLin(c) { c /= 255; return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); }
+  function toSrgb(c) { c = Math.max(0, Math.min(1, c)); return Math.round(255 * (c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(c, 1 / 2.4) - 0.055)); }
+  /**
+   * the colour of a texture at (u, v) UV units -> out [r, g, b, a]; a glTF picture brings its look (model_gltf): wrap,
+   * colour factor, alpha mode (OPAQUE = never see-through, MASK = solid or not at its cutoff, BLEND = as it is)
+   */
   function texel(Tx, u, v, out) {
-    var x = Math.floor(u * Tx.w / Tx.uvW), y = Math.floor(v * Tx.h / Tx.uvH);
-    if (x < 0) x = 0; else if (x >= Tx.w) x = Tx.w - 1;
-    if (y < 0) y = 0; else if (y >= Tx.h) y = Tx.h - 1;
+    var wr = Tx.wrap || [], x = wrapI(Math.floor(u * Tx.w / Tx.uvW), Tx.w, wr[0]), y = wrapI(Math.floor(v * Tx.h / Tx.uvH), Tx.h, wr[1]);
     var o = (y * Tx.w + x) * 4; out[0] = Tx.d[o]; out[1] = Tx.d[o + 1]; out[2] = Tx.d[o + 2]; out[3] = Tx.d[o + 3];
+    var f = Tx.factor;
+    if (f) { out[0] = toSrgb(toLin(out[0]) * f[0]); out[1] = toSrgb(toLin(out[1]) * f[1]); out[2] = toSrgb(toLin(out[2]) * f[2]); out[3] = Math.round(out[3] * f[3]); }
+    if (Tx.alpha === 'OPAQUE') out[3] = 255;
+    else if (Tx.alpha === 'MASK') out[3] = out[3] >= Tx.cut * 255 ? 255 : 0;
   }
   function b64(u8) { var s = ''; for (var i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return typeof btoa === 'function' ? btoa(s) : Buffer.from(s, 'binary').toString('base64'); }
   function now() { return typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now(); }
@@ -788,6 +802,12 @@
    * left planes mirrored), the kept animations. o = {sc, d, anchorOff, root, anchor, name, anims: [{i, type}], closeLoop, planes
    * (rasterOf results by cluster index, or null = no pictures: a quick shape for the 3D preview)}
    */
+  /**
+   * half the thickness of a picture plane: the game keeps sizes on a 0.1 px grid (IOHelper.writeVec3ub truncates), so
+   * the old 0.008 px became 0 and its front and back pictures shared one plane and flickered (the player is drawn
+   * without back-face culling). 0.12 px (not 0.1: to - from in float can land just under it) is 0.1 px in game.
+   */
+  var HALF_T = 0.06;
   function assemble(st, B, o) {
     var rig = st.rig, sc = o.sc, anchorOff = o.anchorOff || [0, 0, 0], planes = o.planes;
     // the bones rest in the reference pose (the edit view looks like the animation, not like the bind pose) only when that
@@ -820,7 +840,7 @@
       }
       var base = st.statics[bone] ? [0, 0, 0] : u(bone), cc = add(add(S(base), anchorOff), S(cen)), hw = w * sc / 2, hh = h * sc / 2;
       var cube = { c: 1, n: partName((st.statics[bone] ? st.statics[bone].name : rig.by[bone].name) + (byOwner[c.owner].length > 1 ? '_' + (byOwner[c.owner].indexOf(c) + 1) : '')),
-        f: [r3(cc[0] - hw), r3(cc[1] - hh), r3(cc[2] - 0.004)], t: [r3(cc[0] + hw), r3(cc[1] + hh), r3(cc[2] + 0.004)], o: cc.map(r3), r: eulerOf(Rm).map(r3) };
+        f: [r3(cc[0] - hw), r3(cc[1] - hh), r3(cc[2] - HALF_T)], t: [r3(cc[0] + hw), r3(cc[1] + hh), r3(cc[2] + HALF_T)], o: cc.map(r3), r: eulerOf(Rm).map(r3) };
       if (pl) {
         var key = name + c.idx;
         var face = function (nm, flip) { var pic = nm === 'south' ? pl.south : pl.north; return { face: nm, rel: [0, 0, r3(w * sc), r3(h * sc)], w: pic.w, h: pic.h, px: pic.px, flip: [mirror ? !flip : flip, false], rot: 0, hd: true, key: pl.same ? key : key + nm.charAt(0) }; };
@@ -862,7 +882,11 @@
     var anims = [];
     (o.anims || []).forEach(function (x) {
       var A = st.src.anims[x.i]; if (!A) return;
-      var shifted = refGlobal && A === refA, tracks = [];
+      // a state animation (walking, running, a gesture...) REPLACES the pose of the bones it moves (non-additive), like
+      // the clip playing alone in the source; added on top of the global one it came out twice (walk -50 -> -118 in
+      // game). Its keys are then relative to the bones' rest (the reference pose when that one moved it). Bones it does
+      // not move keep the global animation.
+      var isRef = refGlobal && A === refA, own = x.type && x.type !== 'global', shifted = isRef || (refGlobal && own), tracks = [];
       rig.bones.forEach(function (bn) {
         var id = bn.id; if (!needed[id]) return;
         var c = A.chan[id], m = shifted ? mean[id] : null, keys = [];
@@ -871,7 +895,7 @@
           if (c) stats.srcKeys += c[ch].length;
           var ks = list.map(function (k) { var v = off ? sub(k[1], off) : k[1]; return [k[0], ch === 'position' ? v.map(function (z) { return r3(z * sc); }) : v.map(r2)]; });
           // a channel without keys holds the rest: a bone rested in the reference pose needs a key giving that back
-          if (!ks.length && off && off.some(function (z) { return Math.abs(z) > 1e-4; })) ks = [[0, ch === 'position' ? off.map(function (z) { return r3(-z * sc); }) : off.map(function (z) { return r2(-z); })]];
+          if (!ks.length && isRef && off && off.some(function (z) { return Math.abs(z) > 1e-4; })) ks = [[0, ch === 'position' ? off.map(function (z) { return r3(-z * sc); }) : off.map(function (z) { return r2(-z); })]];
           ks = reduceKeys(ks, ch === 'rotation' ? (o.rotTol || 0.25) : (o.posTol || 0.015));
           ks.forEach(function (k) { keys.push({ ch: ch, t: k[0], i: 'linear', v: k[1] }); });
         });
@@ -884,7 +908,7 @@
         var keys = rk.map(function (k) { return { ch: 'rotation', t: k[0], i: 'linear', v: k[1] }; }).concat(pk.map(function (k) { return { ch: 'position', t: k[0], i: 'linear', v: k[1] }; }));
         if (keys.some(function (k) { return k.v.some(function (z) { return Math.abs(z) > 0.02; }); })) { tracks.push({ aid: pid, keys: keys }); stats.keys += keys.length; }
       });
-      if (tracks.length) anims.push({ name: A.name, type: x.type || 'global', additive: true, loop: A.loop, length: A.length, snapping: Math.max(1, Math.min(60, Math.round(A.snapping) || 20)), tracks: tracks });
+      if (tracks.length) anims.push({ name: A.name, type: x.type || 'global', additive: !own, loop: A.loop, length: A.length, snapping: Math.max(1, Math.min(60, Math.round(A.snapping) || 20)), tracks: tracks });
     });
     var item = { v: 1, id: o.id || 'cv' + Date.now().toString(36), user: true, name: String(o.name || 'modelo').slice(0, 64), cat: /wing|asa|fly/i.test(String(o.name || '')) ? 'body' : 'other',
       sets: [{ root: o.root || '', anchor: (o.anchor || [0, 0, 0]).slice(), parts: [top] }], created: Date.now() };
@@ -1012,7 +1036,14 @@
     refreshTexture(tex);
   }
   /** the texture's area k times wider and taller, every pixel kept where it is (no undo step of its own) */
-  function growHere(tex, k) {
+  /**
+   * the texture's UV area k times bigger, pixels kept top left (no undo step of its own). Before it grows, a body the game
+   * still draws itself becomes the model's own cubes (model_texture.ownBody): their new 2nd-layer cubes go into made,
+   * and the caller's undo edit must have started with X().vanillaBody(tex) in its elements.
+   */
+  function growHere(tex, k, made) {
+    var shells = X().ownBody(tex);
+    if (made) shells.forEach(function (c) { made.push(c); });
     var I = X().uvInfo(tex);
     var run = function () {
       surfaces(tex).forEach(function (s) { var c = copyCanvas(s.ctx.canvas); s.ctx.canvas.width = c.width * k; s.ctx.canvas.height = c.height * k; s.ctx.imageSmoothingEnabled = false; s.ctx.clearRect(0, 0, s.ctx.canvas.width, s.ctx.canvas.height); s.ctx.drawImage(c, 0, 0); });
@@ -1025,6 +1056,8 @@
   /** k texture pixels per UV unit (every pixel becomes a block, nearest; no undo step of its own) */
   function hdHere(tex, k) {
     var f = k / X().density(tex); if (!(f > 1.0001)) return;
+    // CPM animated-texture areas are pixels: they grow with the picture (the caller binds cpm_data to its undo step)
+    X().scaleAnimTex(tex, f);
     var W = Math.round(tex.width * f), H = Math.round(tex.height * f);
     var run = function () {
       surfaces(tex).forEach(function (s) {
@@ -1054,23 +1087,26 @@
     var painted = []; eachCube(parts, function (n) { if (n.tex) painted.push(n.tex); });
     var tex = painted.length ? tx.mainTexture() : null;
     if (painted.length && !tex) throw new Error(T('texmap.none'));
-    var before = tex ? snapshot(tex) : null, out = { cubes: [], groups: [], tex: [], byAid: {}, colours: false }, anims = [], tops = [], grew = 0, hd = false;
+    var before = tex ? snapshot(tex) : null, out = { cubes: [], groups: [], tex: [], byAid: {}, colours: false }, anims = [], tops = [], grew = 0, hd = false, a0 = X().animSnapshot();
+    // a body the game draws itself becomes cubes when the texture grows: it is in the undo step from the start
+    var body = tex ? tx.vanillaBody(tex) : [], shells = [];
     var withAnims = !!(item.anims && item.anims.length && G.Animation);
     function aspects(cubes, groups, an) {
       var a = Object.assign({ outliner: true, elements: cubes, groups: groups }, tex ? tx.pixelAspects(tex) : {});
       if (withAnims) a.animations = an;
       return a;
     }
-    G.Undo.initEdit(aspects([], [], []));
+    G.Undo.initEdit(aspects(body.slice(), [], []));
     try {
       var plans = [];
       // no room on the skin: its area doubles (64 -> 128 -> 256 -> 512, pixels kept) until the pictures fit
       for (var tries = 0; painted.length; tries++) {
         try { plans = lib.planPaint(painted, tex); break; }
-        catch (e) { if (tries >= 3 || (e && e.message) !== T('lib.noroom')) throw e; growHere(tex, 2); grew++; }
+        catch (e) { if (tries >= 3 || (e && e.message) !== T('lib.noroom')) throw e; growHere(tex, 2, shells); grew++; }
       }
       // HD pictures: the texture first gets the pixels they were drawn with (UV units stay, the plan stays right)
-      if (painted.length && o.hd && tx.density(tex) < o.hd - 1e-6) { hdHere(tex, o.hd); hd = true; }
+      // (o.hd = pixels per skin unit; an HD skin from the CPM editor already has 8 per unit at 1 per UV unit)
+      if (painted.length && o.hd && lib.pxPerUnit(tex) < o.hd - 1e-6) { hdHere(tex, lib.hdFor(tex, o.hd)); hd = true; }
       var n0 = out.groups.length;
       lib.build(parts, parent, anchor, out);
       for (var gi = n0; gi < out.groups.length; gi++) if (out.groups[gi].parent === parent || (parent === 'root' && out.groups[gi].parent === 'root')) tops.push(out.groups[gi]);
@@ -1079,9 +1115,11 @@
     } catch (e) {
       try { G.Undo.cancelEdit(); } catch (x) { }
       if (before) try { restore(tex, before); } catch (x) { }
+      X().applyAnimSnapshot(a0);
       throw e;
     }
-    G.Undo.finishEdit(T('convert'), aspects(out.cubes, out.groups, anims));
+    G.Undo.finishEdit(T('convert'), aspects(out.cubes.concat(body, shells), out.groups, anims));
+    X().bindAnimTex(a0);
     var H = G.Undo.history, entry = H && H[H.length - 1];
     if (tex && entry) texSteps.set(entry, { tex: tex, before: before, after: snapshot(tex) });
     M.refresh();
@@ -1168,12 +1206,13 @@
     if (c.keyB !== keyB) { c.B = clustersOf(st, { tol: tol, animTol: animTol, budget: r.budget }); c.keyB = keyB; }
     var words = [c.label, c.src.name].concat(c.src.meshes.map(function (m) { return m.name; })).join(' ');
     var guess = guessRoot(st, words, pl.built), root = r.where !== 'auto' && ROOTS.indexOf(r.where) >= 0 ? r.where : guess;
-    var tex = X().mainTexture(), dens = r.density === 'hd4' ? 4 : r.density === 'skin' ? Math.max(1, Math.round(tex ? X().density(tex) : 1)) : 8;
+    var tex = X().mainTexture(), dens = r.density === 'hd4' ? 4 : r.density === 'skin' ? Math.max(1, Math.round(tex ? Lb().pxPerUnit(tex) : 1)) : 8;
     var lays = c.B.clusters.map(function (cl) { return layoutOf(st, cl, sc, dens); });
     var o = { meshes: r.meshes, mirror: r.mirror, ref: r.ref, tol: tol, animTol: animTol, budget: r.budget, sc: sc, d: dens, anchorOff: anchorOffOf(pl, root, sc, r.off), root: root, anchor: (PIVOT[root] || [0, 0, 0]).slice(),
       name: c.label, anims: r.anims, closeLoop: r.closeLoop };
     // the skin space the pictures need (UV units; a mirrored twin shares its side's pictures)
-    var need = 0; c.B.clusters.forEach(function (cl, i) { var l = lays[i]; need += Math.ceil(l.wM * sc - 1e-6) * Math.ceil(l.hM * sc - 1e-6) * (l.two ? 2 : 1); });
+    var need = 0, us = tex ? X().unitScale(tex) : 1;
+    c.B.clusters.forEach(function (cl, i) { var l = lays[i]; need += Math.ceil(l.wM * sc * us - 1e-6) * Math.ceil(l.hM * sc * us - 1e-6) * (l.two ? 2 : 1); });
     return { st: st, B: c.B, lays: lays, o: o, guess: guess, root: root, need: need, planes: c.B.planes, sc: sc };
   }
   /** how the pictures fit on the skin: '' (they fit) | 'grow:N' (the texture grows to N x N) | 'no' (not even at 512) */
@@ -1384,6 +1423,7 @@
   api.run = run; api.open = open; api.fromTab = fromTab; api.fromText = fromText; api.fromFile = fromFile; api.pickFile = pickFile; api.sourceTabs = sourceTabs; api.start = start; api.insertItem = insertItem; api.planFor = planFor;
   api.dialog = function () { return dlg; }; api.current = function () { return cur; }; api.running = function () { return running; }; api.lastError = function () { return lastError; }; api.lastResult = function () { return lastResult; };
   // the texture steps of insertItem, for tools that put parts in inside their own undo step (model_combine)
+  api.texel = texel;
   api.texSteps = { snapshot: snapshot, restore: restore, grow: growHere, hd: hdHere, refresh: refreshTexture };
   return api;
 })

@@ -43,6 +43,12 @@
     return out;
   }
   function inside(n, top) { for (var p = n; p && p !== 'root'; p = p.parent) if (p === top) return true; return false; }
+  /** is there any linked copy in the project? (asked on every edit: no JSON is parsed unless the word is there) */
+  function anyLink() {
+    var gs = G.Group && G.Group.all ? G.Group.all : [];
+    for (var i = 0; i < gs.length; i++) { var d = gs[i].cpm_data; if (d && d.indexOf('"' + KEY + '"') >= 0 && linkOf(gs[i])) return true; }
+    return false;
+  }
 
   // =================================================================== bringing a copy up to date
   function stripData(n) { var d = data(n); delete d.sid; delete d[KEY]; var k = Object.keys(d).sort(), o = {}; k.forEach(function (x) { o[x] = d[x]; }); return JSON.stringify(o); }
@@ -87,39 +93,69 @@
     FACES.forEach(function (f) { var a = s.faces && s.faces[f], b = t.faces && t.faces[f]; if (!a || !b) return; b.uv = a.uv ? a.uv.slice() : b.uv; b.rotation = a.rotation || 0; b.texture = a.texture; });
     copyData(s, t);
   }
-  /** the copy's content made equal to the original's (properties in place; rebuilt where the shape changed) */
+  /** a copy of one part of the original, placed in the copy folder (new CPM ids, no link of its own) */
+  function cloneInto(k, c, d) {
+    var x = k.duplicate(); if (!x) return null;
+    x.addTo(c);
+    if (M.isGroup(x)) M.shiftGroup(x, d); else if (M.isCube(x)) M.shiftCube(x, d); else if (x.origin) for (var i = 0; i < 3; i++) x.origin[i] += d[i];
+    M.forgetIds(x);
+    if (M.isGroup(x)) M.groupsOf([x]).forEach(function (g) { if (linkOf(g)) setLink(g, 0); });
+    try { if (typeof x.init === 'function' && !x.mesh) x.init(); } catch (e) { }
+    return x;
+  }
+  /**
+   * the copy's content made equal to the original's: properties in place; where something was added or removed in the
+   * original only THAT part is made or removed in the copy. (beta39: any added cube threw the whole copy away and
+   * built it again: every folder inside got a new identity and the keyframes of the old ones were deleted.)
+   */
   function syncKids(o, c, d) {
-    var ok = o.children || [], ck = c.children || [];
-    if (!sameShape(ok, ck)) {
-      ck.slice().reverse().forEach(function (k) { try { k.remove(); } catch (e) { } });
-      ok.slice().forEach(function (k) {
-        var x = k.duplicate(); if (!x) return;
-        x.addTo(c);
-        if (M.isGroup(x)) M.shiftGroup(x, d); else if (M.isCube(x)) M.shiftCube(x, d); else if (x.origin) for (var i = 0; i < 3; i++) x.origin[i] += d[i];
-        M.forgetIds(x);
-        if (M.isGroup(x)) M.groupsOf([x]).forEach(function (g) { if (linkOf(g)) setLink(g, 0); });
-        try { if (typeof x.init === 'function' && !x.mesh) x.init(); } catch (e) { }
-      });
-      // Blockbench numbers the names of copies (pena_1 -> pena_2): same shape now, so the names (and the rest) follow
-      if (sameShape(ok, c.children || [])) syncKids(o, c, d);
-      return;
+    var ok = o.children || [], ck = (c.children || []).slice(), pair = [], i;
+    if (sameShape(ok, ck)) pair = ck;
+    else {
+      // each part of the original takes the copy's part of the same kind and name (the one at the same place first)
+      var used = new Set();
+      for (i = 0; i < ok.length; i++) {
+        var k = ok[i], kk = kind(k), hit = null;
+        if (ck[i] && !used.has(ck[i]) && kind(ck[i]) === kk && ck[i].name === k.name) hit = ck[i];
+        for (var j = 0; j < ck.length && !hit; j++) if (!used.has(ck[j]) && kind(ck[j]) === kk && ck[j].name === k.name) hit = ck[j];
+        if (hit) used.add(hit);
+        pair.push(hit);
+      }
+      // gone from the original: gone from the copy
+      ck.slice().reverse().forEach(function (x) { if (!used.has(x)) { try { x.remove(); } catch (e) { } } });
+      // new in the original: made in the copy
+      for (i = 0; i < ok.length; i++) if (!pair[i]) pair[i] = cloneInto(ok[i], c, d);
+      // the same order as the original
+      var order = pair.filter(Boolean), kids = c.children;
+      if (kids && order.length === kids.length && order.every(function (x) { return kids.indexOf(x) >= 0; })) { kids.length = 0; order.forEach(function (x) { kids.push(x); }); }
     }
-    for (var i = 0; i < ok.length; i++) {
-      if (kind(ok[i]) === 'X') continue;
-      copyProps(ok[i], ck[i], d);
-      if (kind(ok[i]) === 'G') syncKids(ok[i], ck[i], d);
+    for (i = 0; i < ok.length; i++) {
+      if (!pair[i] || kind(ok[i]) === 'X' || kind(pair[i]) !== kind(ok[i])) continue;
+      copyProps(ok[i], pair[i], d);
+      if (kind(ok[i]) === 'G') syncKids(ok[i], pair[i], d);
     }
   }
   /** brings every linked copy up to date -> how many changed */
   function syncAll() {
-    var n = 0;
+    var n = 0, sel = null, flags = null;
     links().forEach(function (l) {
       if (!l.orig || inside(l.orig, l.copy) || inside(l.copy, l.orig)) return;
       if (sig(l.orig) === sig(l.copy)) return;
+      // Blockbench's duplicate() puts every copy it makes into the selection (in place of the original): the
+      // selection is the user's, it comes back exactly as it was
+      if (!sel) { try { sel = G.Outliner.selected.slice(); flags = sel.map(function (x) { return x.selected; }); } catch (e) { sel = null; } }
       var d = [l.copy.origin[0] - l.orig.origin[0], l.copy.origin[1] - l.orig.origin[1], l.copy.origin[2] - l.orig.origin[2]];
       syncKids(l.orig, l.copy, d);
       n++;
     });
+    if (n && sel) {
+      try {
+        var cur = G.Outliner.selected, keep = new Set(sel);
+        cur.slice().forEach(function (x) { if (!keep.has(x)) { try { x.selected = false; } catch (e) { } } });
+        cur.length = 0;
+        sel.forEach(function (x, i) { cur.push(x); try { x.selected = flags[i]; } catch (e) { } });
+      } catch (e) { L.warn('linked copies: could not put the selection back', e); }
+    }
     if (n) M.refresh();
     return n;
   }
@@ -128,20 +164,41 @@
   var origInit = null, origFinish = null, busy = false;
   // what initEdit added to the step: the same parts go into the closing state when they still exist (a part kept in
   // the opening state but missing from the closing one would read as deleted on redo)
-  var pending = null;
+  var pending = null, pendingSrc = null;
   function touchesModel(a) { return !!(a && (a.elements || a.outliner || a.groups || a.group)); }
+  /**
+   * the animations that hold keyframes of a folder inside a linked copy: they go into the step too, so a folder the
+   * follow-up removes gets its keyframes back on Ctrl+Z (Blockbench deletes them with the folder)
+   */
+  function copyAnimations(ls) {
+    var out = [], anims = (G.Animation && G.Animation.all) || []; if (!anims.length || !ls.length) return out;
+    var ids = [];
+    ls.forEach(function (l) { M.groupsOf([l.copy]).forEach(function (g) { ids.push(g.uuid); }); });
+    anims.forEach(function (a) {
+      if (!a.animators) return;
+      for (var i = 0; i < ids.length; i++) { var an = a.animators[ids[i]]; if (an && an.keyframes && an.keyframes.length) { out.push(a); return; } }
+    });
+    return out;
+  }
   function aliveC(c) { return M.allCubes().indexOf(c) >= 0; }
   function aliveG(g) { return groups().indexOf(g) >= 0; }
   function widen(a, extra) {
     if (!touchesModel(a)) return a;
     var ls = links(); if (!ls.length && !(extra && (extra.els.length || extra.grs.length))) return a;
     var o = Object.assign({}, a), els = (a.elements || []).slice(), grs = (a.groups || []).slice(), addE = [], addG = [];
-    function pushE(c) { if (els.indexOf(c) < 0) { els.push(c); addE.push(c); } }
-    function pushG(g) { if (grs.indexOf(g) < 0) { grs.push(g); addG.push(g); } }
-    if (extra) { extra.els.filter(aliveC).forEach(pushE); extra.grs.filter(aliveG).forEach(pushG); }
+    // (sets: with thousands of cubes in the copies, searching the lists made every edit of the model slow)
+    var hasE = new Set(els), hasG = new Set(grs);
+    function pushE(c) { if (!hasE.has(c)) { hasE.add(c); els.push(c); addE.push(c); } }
+    function pushG(g) { if (!hasG.has(g)) { hasG.add(g); grs.push(g); addG.push(g); } }
+    if (extra) {
+      var liveC = new Set(M.allCubes()), liveG = new Set(groups());
+      extra.els.forEach(function (c) { if (liveC.has(c)) pushE(c); }); extra.grs.forEach(function (g) { if (liveG.has(g)) pushG(g); });
+    }
     ls.forEach(function (l) { M.cubesOf([l.copy]).forEach(pushE); M.groupsOf([l.copy]).forEach(pushG); });
     o.elements = els; o.groups = grs; o.outliner = true;
-    o.__cpmplusLinked = { els: addE, grs: addG };
+    var an = extra && extra.anims ? extra.anims : copyAnimations(ls);
+    if (an.length) { var list = (a.animations || []).slice(); an.forEach(function (x) { if (list.indexOf(x) < 0) list.push(x); }); o.animations = list; }
+    o.__cpmplusLinked = { els: addE, grs: addG, anims: an };
     return o;
   }
   var hooked = null;
@@ -153,31 +210,45 @@
     origInit = U.initEdit; origFinish = U.finishEdit;
     U.initEdit = function (aspects) {
       var args = Array.prototype.slice.call(arguments);
-      pending = null;
+      pending = null; pendingSrc = null;
       try {
         restore();
         var w = widen(aspects);
-        if (w !== aspects) { pending = w.__cpmplusLinked; delete w.__cpmplusLinked; args[0] = w; }
+        // the caller's own object is remembered: Blockbench fills lists AFTER opening the step (Ctrl+D pushes the
+        // duplicates into the array it gave here and closes without aspects)
+        if (w !== aspects) { pending = w.__cpmplusLinked; delete w.__cpmplusLinked; args[0] = w; pendingSrc = aspects; }
       } catch (e) { L.warn('linked copies: initEdit', e); }
       return origInit.apply(this, args);
     };
     U.finishEdit = function (action, aspects) {
-      var args = Array.prototype.slice.call(arguments), extra = pending;
-      pending = null;
-      // no closing aspects: Blockbench closes with the opening ones (only the parts that still exist)
-      var base = aspects;
-      if (!base) {
-        var cs = this.current_save && this.current_save.aspects;
-        if (cs) { base = Object.assign({}, cs); if (cs.elements) base.elements = cs.elements.filter(aliveC); if (cs.groups) base.groups = cs.groups.filter(aliveG); }
-      }
-      if (!busy && base && (touchesModel(base) || extra)) {
-        busy = true;
-        try {
-          syncAll();
-          var w = widen(base, extra);
-          if (w !== base) { delete w.__cpmplusLinked; args[1] = w; }
-        } catch (e) { L.warn('linked copies: could not follow the original', e); }
-        finally { busy = false; }
+      var args = Array.prototype.slice.call(arguments), extra = pending, src = pendingSrc;
+      pending = null; pendingSrc = null;
+      // The closing lists are read NOW, before the copies are brought up to date (Blockbench gives live lists, the
+      // selection itself in 'Add cube', and the follow-up changes the selection while it works).
+      // No closing aspects: Blockbench closes with the opening ones as they are now: the caller's own object, whose
+      // lists may have been filled after the step opened (Ctrl+D), never our widened copy of it.
+      // (a project without linked copies goes straight to Blockbench, untouched)
+      var has = !!extra;
+      if (!has) { try { has = anyLink(); } catch (e) { has = false; } }
+      if (!busy && has) {
+        var base = null, from = aspects || src || (this.current_save && this.current_save.aspects);
+        if (from) {
+          var liveC = new Set(M.allCubes()), liveG = new Set(groups());
+          base = Object.assign({}, from);
+          if (from.elements) base.elements = from.elements.filter(function (c) { return liveC.has(c); });
+          if (from.groups) base.groups = from.groups.filter(function (g) { return liveG.has(g); });
+        }
+        if (base && (touchesModel(base) || extra)) {
+          busy = true;
+          try {
+            syncAll();
+            var w = widen(base, extra);
+            delete w.__cpmplusLinked;
+            // always our own copy of the lists: a live list handed over here would be read later, changed
+            args[1] = w;
+          } catch (e) { L.warn('linked copies: could not follow the original', e); }
+          finally { busy = false; }
+        }
       }
       var r = origFinish.apply(this, args);
       try { writeMirror(); } catch (e) { L.warn('linked copies: could not save the links', e); }

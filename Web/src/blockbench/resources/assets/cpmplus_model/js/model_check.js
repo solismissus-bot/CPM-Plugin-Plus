@@ -31,6 +31,10 @@
   function alive(c) { return M.allCubes().indexOf(c) >= 0; }
   function size(c, i) { return Math.abs(c.to[i] - c.from[i]); }
   function volume(c) { var inf = 2 * (c.inflate || 0); return (size(c, 0) + inf) * (size(c, 1) + inf) * (size(c, 2) + inf); }
+  /** how big the cube is drawn along an axis: its size plus the inflate on both sides */
+  function drawn(c, i) { return size(c, i) + 2 * (c.inflate || 0); }
+  /** nothing of the cube is drawn: two of its three sides are 0 even with the inflate (a line or a point) */
+  function nothing(c) { return [0, 1, 2].filter(function (i) { return drawn(c, i) < 1e-4; }).length >= 2; }
   function nm(n) { return String(n && n.name || '?'); }
   /** the turn of a cube's frame (its groups, then itself) */
   function frameQuat(c) { var q = M.parentQuat(c), own = M.nodeQuat(c); if (own) q.multiply(own); return q; }
@@ -46,7 +50,8 @@
     FACES.forEach(function (f) {
       var fc = c.faces[f]; if (fc && fc.texture === null) return;// a hidden face is not drawn
       var m = map[f], o = [0, 1, 2].filter(function (k) { return k !== m.axis; });
-      out.push({ cube: c, face: f, axis: m.axis, dir: m.dir, at: m.dir > 0 ? hi[m.axis] : lo[m.axis], r: [lo[o[0]], hi[o[0]], lo[o[1]], hi[o[1]]], look: colourCube(c) ? 'c' + recolour(c) + (c.cpm_glow ? 'g' : '') : 't' });
+      // caxis = the cube's own axis this face looks along (north / south = 2, east / west = 0, up / down = 1)
+      out.push({ cube: c, face: f, axis: m.axis, caxis: NORMAL[f][0] ? 0 : NORMAL[f][1] ? 1 : 2, dir: m.dir, at: m.dir > 0 ? hi[m.axis] : lo[m.axis], r: [lo[o[0]], hi[o[0]], lo[o[1]], hi[o[1]]], look: colourCube(c) ? 'c' + recolour(c) + (c.cpm_glow ? 'g' : '') : 't' });
     });
     return out;
   }
@@ -62,8 +67,8 @@
   function checkZero(cubes, out) {
     cubes.forEach(function (c) {
       if (M.isBase(c)) return;
-      var flat = [0, 1, 2].filter(function (i) { return size(c, i) < 1e-4; }).length;
-      if (flat >= 2) out.push({ kind: 'zero', nodes: [c], text: T('check.zero', nm(c)), fix: T('check.fix.delete', nm(c)), op: { del: [c] } });
+      // (beta39: a cube of size 0 with inflate IS drawn, as a box of twice the inflate; it was listed and deleted)
+      if (nothing(c)) out.push({ kind: 'zero', nodes: [c], text: T('check.zero', nm(c)), fix: T('check.fix.delete', nm(c)), op: { del: [c] } });
     });
   }
   function look(c) {
@@ -100,20 +105,22 @@
   function checkInside(cubes, out, seen, px) {
     var bySib = {};
     cubes.forEach(function (c) { if (shown(c)) { var k = c.parent && c.parent !== 'root' ? c.parent.uuid : 'root'; (bySib[k] = bySib[k] || []).push(c); } });
-    var gone = [];
+    // (a folder of thousands of cubes took tens of seconds: every pair built text keys before looking at the boxes)
+    var gone = new Set();
     Object.keys(bySib).forEach(function (k) {
-      var l = bySib[k];
-      l.forEach(function (a) {
-        if (M.isBase(a) || gone.indexOf(a) >= 0) return;
-        var A = vb(a);
+      var l = bySib[k].filter(function (c) { return !M.isBase(c); }), box = l.map(vb);
+      l.forEach(function (a, ai) {
+        if (gone.has(a)) return;
+        var A = box[ai];
         for (var i = 0; i < l.length; i++) {
-          var b = l[i]; if (b === a || M.isBase(b) || gone.indexOf(b) >= 0 || seen[pairKey(a, b)]) continue;
+          if (i === ai) continue;
+          var B = box[i];
+          if (!(A.lo[0] > B.lo[0] + EPS && A.hi[0] < B.hi[0] - EPS && A.lo[1] > B.lo[1] + EPS && A.hi[1] < B.hi[1] - EPS && A.lo[2] > B.lo[2] + EPS && A.hi[2] < B.hi[2] - EPS)) continue;
+          var b = l[i]; if (gone.has(b) || seen[pairKey(a, b)]) continue;
           // the same frame: both square to their group, or turned exactly alike around the same pivot
           if (b.rotation.join() !== a.rotation.join() || ((a.rotation[0] || a.rotation[1] || a.rotation[2]) && b.origin.join() !== a.origin.join())) continue;
-          var B = vb(b), inn = true;
-          for (var j = 0; j < 3 && inn; j++) inn = A.lo[j] > B.lo[j] + EPS && A.hi[j] < B.hi[j] - EPS;
-          if (!inn || !opaque(b, px)) continue;
-          gone.push(a);
+          if (!opaque(b, px)) continue;
+          gone.add(a);
           out.push({ kind: 'inside', nodes: [a, b], text: T('check.inside', nm(a), nm(b)), fix: T('check.fix.delete', nm(a)), op: { del: [a] } });
           break;
         }
@@ -143,6 +150,9 @@
           // facing each other with a hair between them: a seam line
           var lo = a.dir > 0 ? a : b, hi = a.dir > 0 ? b : a, gap = hi.at - lo.at;
           if (gap <= 1e-4 || gap > GAP_MAX || seen[key]) continue;
+          // a part with no thickness that way (a plane floated a hair over a face so the two do not flicker): closing
+          // the 'gap' would put it right on the face and make them flicker
+          if (drawn(a.cube, a.caxis) < 1e-4 || drawn(b.cube, b.caxis) < 1e-4) continue;
           if (!gp[key] || gp[key].gap > gap) gp[key] = { lo: lo.cube, hi: hi.cube, axis: a.axis, gap: gap };
         }
       }
@@ -178,27 +188,45 @@
   }
   function checkUV(cubes, out) {
     var tex = X.mainTexture(); if (!tex) return;
-    var list = [];
-    cubes.forEach(function (c) { if (X.textureOf(c) !== tex) return; var r = X.faceRects(c, tex).map(function (f) { return f.r; }); if (r.length) list.push({ c: c, r: r }); });
-    // cells of the UV grid -> parts there (only parts that share a cell are compared)
-    var I = X.uvInfo(tex), W = Math.ceil(I.uvW), cells = {}, pairs = {};
+    var list = [], first = {};
+    function r4(v) { return Math.round(v * 1e4); }
+    cubes.forEach(function (c) {
+      if (X.textureOf(c) !== tex) return;
+      var r = X.faceRects(c, tex).map(function (f) { return f.r; }); if (!r.length) return;
+      // the very same painted area again (twins, repeated parts, the copies of a flipbook) is ONE entry: its twins never
+      // mix with it, and a fix moves them together (beta39: every twin got an area of its own, and a model of
+      // thousands of repeated parts built millions of text keys here)
+      var key = (c.box_uv ? 'B' + (c.uv_offset ? c.uv_offset.map(r4).join() : '') + '|' + !!c.mirror_uv + '|' + [0, 1, 2].map(function (i) { return r4(size(c, i)); }).join() : 'F') + '|' + r.map(function (q) { return q.map(r4).join(); }).join(';');
+      var e = first[key];
+      if (e) { e.twins.push(c); return; }
+      list.push(first[key] = { c: c, r: r, twins: [c] });
+    });
+    // cells of the UV grid -> parts there (only parts that share a cell are compared, each pair once)
+    var I = X.uvInfo(tex), W = Math.ceil(I.uvW), cells = new Map(), seenWith = new Int32Array(list.length).fill(-1), hits = [], DENSE = 400;
     list.forEach(function (e, idx) {
       e.r.forEach(function (r) {
         for (var y = Math.max(0, Math.floor(r[1])); y < Math.ceil(r[3]); y++) for (var x = Math.max(0, Math.floor(r[0])); x < Math.ceil(r[2]); x++) {
-          var k = y * W + x, l = cells[k] || (cells[k] = []);
-          l.forEach(function (o) { if (o !== idx) pairs[Math.min(o, idx) + ',' + Math.max(o, idx)] = 1; });
-          if (l.indexOf(idx) < 0) l.push(idx);
+          var k = y * W + x, l = cells.get(k);
+          if (!l) { cells.set(k, [idx]); continue; }
+          // hundreds of different areas on one cell are a shared palette, not an accident
+          if (l.length >= DENSE) continue;
+          for (var j = 0; j < l.length; j++) {
+            var o = l[j]; if (o === idx || seenWith[o] === idx) continue;
+            seenWith[o] = idx;
+            if (mixes(list[o].c, list[o].r, e.c, e.r)) hits.push([o, idx]);
+          }
+          if (l[l.length - 1] !== idx) l.push(idx);
         }
       });
     });
-    var fixed = [];
-    Object.keys(pairs).forEach(function (k) {
-      var ij = k.split(','), A = list[+ij[0]], B = list[+ij[1]];
-      if (!mixes(A.c, A.r, B.c, B.r)) return;
+    var fixed = new Set();
+    hits.forEach(function (h) {
+      var A = list[h[0]], B = list[h[1]];
       var small = pickSmall(A.c, B.c); if (!small) return;
-      if (fixed.indexOf(small) >= 0) return;// one new area per part is enough
-      fixed.push(small);
-      out.push({ kind: 'uv', nodes: [A.c, B.c], text: T('check.uv', nm(A.c), nm(B.c)), fix: T('check.fix.uv', nm(small)), op: { area: small, tex: tex } });
+      var S = small === A.c ? A : B;
+      if (fixed.has(S)) return;// one new area per part is enough
+      fixed.add(S);
+      out.push({ kind: 'uv', nodes: [A.c, B.c], text: T('check.uv', nm(A.c), nm(B.c)), fix: T('check.fix.uv', nm(small)), op: { area: small, twins: S.twins.filter(function (t) { return t !== small && !M.isBase(t); }), tex: tex } });
     });
   }
   function hasContent(g) {
@@ -236,7 +264,7 @@
     var cubes = cubesInOrder(), out = [], seen = {}, px = null;
     try { var tex = X.mainTexture(); var d = tex && X.pixelsOf(tex); if (d) px = { tex: tex, data: d }; } catch (e) { }
     checkZero(cubes, out);
-    var live = cubes.filter(function (c) { return [0, 1, 2].filter(function (i) { return size(c, i) < 1e-4; }).length < 2; });
+    var live = cubes.filter(function (c) { return !nothing(c); });
     checkDup(live, out, seen);
     checkInside(live, out, seen, px);
     checkEmpty(out);
@@ -247,6 +275,18 @@
   }
 
   // =================================================================== fixes (one undo entry each, or one for all)
+  /** the plan of a part's new area (model_texture planAreas) for a twin of it: the same moves, matched by area */
+  function twinPlan(plan, twin, tex) {
+    if (!plan || !plan.moves.length || !alive(twin)) return null;
+    if (plan.moves[0].box) return { cube: twin, src: twin, moves: plan.moves.slice() };
+    var moves = [];
+    X.faceRects(twin, tex).forEach(function (f) {
+      var m = null;
+      plan.moves.forEach(function (x) { if (!m && sameRect(x.from, f.r)) m = x; });
+      if (m) moves.push({ face: f.face, from: m.from, to: m.to });
+    });
+    return moves.length ? { cube: twin, src: twin, moves: moves } : null;
+  }
   function fix(issues) {
     issues = issues.filter(Boolean);
     if (!issues.length) return 0;
@@ -254,7 +294,7 @@
     function addC(c) { if (c && cubes.indexOf(c) < 0) cubes.push(c); }
     issues.forEach(function (it) {
       var o = it.op;
-      (o.del || []).forEach(addC); addC(o.inflate); addC(o.move); addC(o.area);
+      (o.del || []).forEach(addC); addC(o.inflate); addC(o.move); addC(o.area); (o.twins || []).forEach(addC);
       if (o.delGroup) { M.groupsOf([o.delGroup]).forEach(function (g) { if (groups.indexOf(g) < 0) groups.push(g); }); }
     });
     // new texture areas are planned first (no room = that fix is skipped, nothing changes for it)
@@ -263,8 +303,12 @@
       tex = uvIssues[0].op.tex;
       var map = X.occupancy(tex);
       uvIssues.forEach(function (it) {
-        try { var p = X.planAreas([{ cube: it.op.area, src: it.op.area }], tex, map); uvPlans.push({ it: it, plans: p }); }
-        catch (e) { it.skipped = true; }
+        try {
+          var p = X.planAreas([{ cube: it.op.area, src: it.op.area }], tex, map);
+          // the parts with the very same painted area go to the same new area: their link stays
+          (it.op.twins || []).forEach(function (t) { var q = twinPlan(p[0], t, tex); if (q) p.push(q); });
+          uvPlans.push({ it: it, plans: p });
+        } catch (e) { it.skipped = true; }
       });
     }
     if (!issues.some(function (it) { return !it.skipped; })) return 0;
@@ -311,7 +355,7 @@
       }).join('');
     }
     var head = dlg.object.querySelector('.cmp_chk_head');
-    if (head) head.textContent = current.length ? T('check.found', current.length) : '';
+    if (head) head.textContent = current.length ? T('check.found', current.length) + (current.some(function (it) { return it.kind === 'uv'; }) ? ' ' + T('check.uvnote') : '') : '';
   }
   function onClick(e) {
     var b = e.target && e.target.closest ? e.target.closest('button[data-i]') : null; if (!b) return;
@@ -326,10 +370,11 @@
       id: 'cpmplus_model_check', title: T('check'), width: 600, buttons: [T('check.fixall'), 'dialog.close'],
       lines: ['<p class="cmp_dlg_tip">' + L.esc(T('check.tip')) + '</p>', '<p class="cmp_chk_head"></p>', '<div class="cmp_chk_list"></div>'],
       onConfirm: function () {
-        var list = run(), n = 0;
+        // paintings that cross can be on purpose (a palette, a reused sprite): never part of 'fix all'
+        var all = run(), list = all.filter(function (it) { return it.kind !== 'uv'; }), left = all.length - list.length, n = 0;
         if (list.length) { try { n = fix(list); } catch (x) { L.warn('check fix-all failed', x); G.Blockbench.showMessageBox({ title: T('check'), message: T('error') + '\n' + (x && x.message || x) }); } }
         dlg = null;
-        G.Blockbench.showQuickMessage(list.length ? T('check.fixedall', n) : T('check.none'), 2200);
+        G.Blockbench.showQuickMessage(all.length ? T('check.fixedall', n) + (left ? ' ' + T('check.uvleft', left) : '') : T('check.none'), left ? 4500 : 2200);
       },
       onCancel: function () { dlg = null; }
     });

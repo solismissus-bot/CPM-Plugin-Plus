@@ -838,7 +838,8 @@
   function put(side, p, d) {
     var fade = p.fadeIn ? clamp(d.arc / Math.max(1, p.fadeIn * d.D0), 0, 1) : 1;
     if (p.sizeFade) d.D *= 0.25 + 0.75 * fade; else d.flow *= fade;
-    if (p.fadeOut) (side.dabs || (side.dabs = [])).push(d);
+    // the face this dab belongs to goes with it: the end of the stroke paints every dab again (refade)
+    if (p.fadeOut) { d.area = T.area; (side.dabs || (side.dabs = [])).push(d); }
     dab(d.k, d.tip, d.variant || 0, d.x, d.y, d.D, d.ang, d.fx, d.fy, d.flow, d.base, d.pp || p);
   }
   /**
@@ -861,12 +862,17 @@
     var any = T.sides.some(function (s) { return s.dabs && s.dabs.length; });
     if (!any) return;
     T.L.forEach(function (ly) { ly.A.fill(0); ly.C.fill(0); });
+    // (beta39: every dab was redrawn with the limits of the LAST face painted, so on mouse release the stroke vanished
+    // from every other face: the mirrored side, or the first face of a stroke that crossed to another one)
+    var keep = T.area;
     T.sides.forEach(function (s) {
       (s.dabs || []).forEach(function (d) {
         var f = clamp((s.arc - d.arc) / Math.max(1, p.fadeOut * d.D0), 0, 1);
+        T.area = d.area === undefined ? keep : d.area;
         dabRaw(d.k, d.tip, d.variant || 0, d.x, d.y, p.sizeFade ? d.D * (0.25 + 0.75 * f) : d.D, d.ang, d.fx, d.fy, p.sizeFade ? d.flow : d.flow * f, d.base, d.pp || p);
       });
     });
+    T.area = keep;
     if (T.box) compositeBox(T.box.x0, T.box.y0, T.box.x1, T.box.y1);
   }
 
@@ -893,18 +899,37 @@
 
   // ---- sides: mirror painting calls the brush on the other side too, and a stroke can jump to another face: each
   // path keeps its own arc length, direction and dab counter
-  function sideFor(x, y) {
-    var best = null, bd = 1e9;
-    T.sides.forEach(function (s) { var d = Math.abs(s.last[0] - x) + Math.abs(s.last[1] - y); if (d < bd) { bd = d; best = s; } });
-    if (best && bd <= 8) return best;
+  // Which path a call belongs to is told by its ROLE, not by how near it is to another path (beta39: 'within 8 px of
+  // a path = that path' glued the mirrored copy to the user's own stroke on every face that mirrors onto itself: the
+  // whole front of a head or a body on a 64 x 64 skin). Blockbench paints the mirrored copies of a point first and
+  // the point itself last, and it writes the point to UVEditor.vue.last_brush_position before any of them
+  // (painter.js useBrushlike): a call at that position is the user's stroke, the ones before it are copy 0, 1, ...
+  var mirrorNo = 0;
+  function roleOf(x, y) {
+    var lp = null;
+    try { lp = G.UVEditor && G.UVEditor.vue && G.UVEditor.vue.last_brush_position; } catch (e) { lp = null; }
+    if (!lp || typeof lp[0] !== 'number' || !(G.Painter && G.Painter.mirror_painting)) return 'main';
+    if (lp[0] === x && lp[1] === y) { mirrorNo = 0; return 'main'; }
+    return 'mirror' + (mirrorNo++);
+  }
+  function sideFor(x, y, role) {
+    role = role || 'main';
+    for (var i = 0; i < T.sides.length; i++) {
+      var s0 = T.sides[i]; if (s0.role !== role) continue;
+      // a jump (the stroke went on to another face of the model): the path goes on from there, its length and its
+      // taper do not start again, and nothing is drawn across the gap
+      if (Math.abs(s0.last[0] - x) + Math.abs(s0.last[1] - y) > 6) { s0.last = [x, y]; s0.prev = [x, y]; s0.prevArc = s0.arc; s0.hist = [[x, y]]; s0.pp = null; s0.jumped = true; }
+      return s0;
+    }
     // off: integer positions are pixel indexes (their centre is +0.5), fractional ones (soft brush) are exact
-    var s = { idx: T.sides.length + (S.targets.indexOf(T) + 1) * 1000, last: [x, y], prev: [x, y], arc: 0, prevArc: 0, next: 0, n: 0, hist: [[x, y]], dir: [1, 0], first: true,
+    var s = { role: role, idx: T.sides.length + (S.targets.indexOf(T) + 1) * 1000, last: [x, y], prev: [x, y], arc: 0, prevArc: 0, next: 0, n: 0, hist: [[x, y]], dir: [1, 0], first: true,
       off: (x % 1 === 0 && y % 1 === 0) ? 0.5 : 0 };
     T.sides.push(s);
     return s;
   }
   function advance(side, x, y) {
     if (side.first) { side.first = false; return; }
+    if (side.jumped) { side.jumped = false; return; }
     var dx = x - side.last[0], dy = y - side.last[1];
     side.prev = side.last; side.prevArc = side.arc;
     side.arc += Math.sqrt(dx * dx + dy * dy);
@@ -950,7 +975,9 @@
       var hh = bm.length, ww = bm[0].length, q = (p.rot === 'random' || p.rot === 'follow') ? (Math.round(ang / (Math.PI / 2)) & 3) : 0;
       for (var yy = 0; yy < hh; yy++) for (var xx = 0; xx < ww; xx++) {
         var ch = bm[yy][xx]; if (ch === '.') continue;
-        var pt = rot90(xx - Math.floor((ww - 1) / 2), yy - Math.floor((hh - 1) / 2), q);
+        // (beta39: an even stamp started ON the cursor pixel, one pixel right and down of Blockbench's own footprint,
+        // so its mirrored copy landed one or two pixels off and could be cut by the face's edge)
+        var pt = rot90(xx - Math.floor(ww / 2), yy - Math.floor(hh / 2), q);
         paint(Math.round(cx) + pt[0], Math.round(cy) + pt[1], op, charColour(ch, base), blend, 2, 1, side.idx);
       }
       return;
@@ -1293,7 +1320,7 @@
     }
     syncTarget(T);
     T.area = faceArea();
-    var side = sideFor(x, y);
+    var side = sideFor(x, y, roleOf(x, y));
     advance(side, x, y);
     try { FAM[q.fam](q, side, x, y, size); } catch (e) { L.warn('brush ' + p.id + ' failed', e); }
     flush();

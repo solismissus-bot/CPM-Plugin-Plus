@@ -302,6 +302,11 @@ public class BlockbenchExport {
 		}
 		log("Exported textures");
 
+		// CPM+ : the rotation subgroups' names made unique with one set (Blockbench's createUniqueName walks every group
+		// for each new one: minutes on a model with thousands of turned cubes)
+		Set<String> groupNames = new HashSet<>();
+		Map<String, Integer> nextNum = new HashMap<>();
+		all.forEach(g -> groupNames.add(String.valueOf(g.name).toLowerCase(Locale.ROOT)));
 		all.slice().forEach(group -> {
 			List<Group> subgroups = new ArrayList<>();
 			int[] group_i = new int[] {all.indexOf(group)};
@@ -328,7 +333,7 @@ public class BlockbenchExport {
 						sub = new Group(g);
 						sub.parent = group;
 						sub.is_rotation_subgroup = true;
-						sub.createUniqueName(all);
+						sub.name = uniqueName(String.valueOf(sub.name), groupNames, nextNum);
 						subgroups.add(sub);
 						group_i[0]++;
 						all.splice(group_i[0], 0, sub);
@@ -610,6 +615,16 @@ public class BlockbenchExport {
 		return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("'", "&#39;").replace("\"", "&quot;");
 	}
 
+	/** CPM+ : Blockbench's createUniqueName rule (a number at the end, from 2 up, any case), with a set of used names */
+	private static String uniqueName(String name, Set<String> used, Map<String, Integer> next) {
+		if (used.add(name.toLowerCase(Locale.ROOT)))return name;
+		String base = name.replaceAll("\\d+$", "").replaceAll("\\s+", "_");
+		int n = next.containsKey(base) ? next.get(base) : 2;
+		while (!used.add((base + n).toLowerCase(Locale.ROOT)))n++;
+		next.put(base, n + 1);
+		return base + n;
+	}
+
 	private static String list(List<String> names) {
 		StringBuilder sb = new StringBuilder();
 		int n = Math.min(names.size(), 25);
@@ -782,26 +797,45 @@ public class BlockbenchExport {
 
 	private void finishExport() {
 		Set<String> decFixApplied = new HashSet<>();
+		Set<String> decRounded = new HashSet<>();
 		uvMul.entrySet().forEach(e -> {
 			UVMul m = e.getValue();
 			TextureSheetType tst = e.getKey();
 			if(tst.editable) {
 				ETextures tex = editor.textures.get(tst);
-				if (tex.provider.size.x * 16 < 16384 && tex.provider.size.y * 16 < 16384) {
-					List<DecimalFixOp> reqFix = m.elems.stream().filter(DecimalFixOp::needsFix).collect(Collectors.toList());
-					if (!reqFix.isEmpty()) {
+				List<DecimalFixOp> reqFix = m.elems.stream().filter(DecimalFixOp::needsFix).collect(Collectors.toList());
+				if (!reqFix.isEmpty()) {
+					// CPM+ : the smallest UV scale (2, 4, 8, 16) that makes every UV whole and keeps the UV size under
+					// 16384 (always 16 before, and nothing at all from UV 1024 up: the decimals were rounded silently)
+					int best = 1;
+					for (int k = 2; k <= 16; k *= 2) {
+						if (tex.provider.size.x * k >= 16384 || tex.provider.size.y * k >= 16384)break;
+						// an extruded cube's textureSize (ts * scale) is written as a signed byte: 128 read back as -128
+						// (mirrored), 256 as 0 (no texture)
+						final int kt = k;
+						if (m.elems.stream().anyMatch(op -> (op.mode & 4) != 0 && op.val * m.baseMul * kt > 127))break;
+						best = k;
+						final int kk = k;
+						if (reqFix.stream().noneMatch(op -> op.needsFixAt(kk)))break;
+					}
+					if (best > 1) {
 						for (DecimalFixOp op : reqFix) {
 							decFixApplied.add(op.getDisplayName());
 						}
-						m.baseMul *= 16;
-						tex.provider.size.x *= 16;
-						tex.provider.size.y *= 16;
+						m.baseMul *= best;
+						tex.provider.size.x *= best;
+						tex.provider.size.y *= best;
 					}
+					// what is still off the grid the file can store: rounded (say so)
+					reqFix.stream().filter(DecimalFixOp::needsFix).forEach(op -> decRounded.add(op.getDisplayName()));
 				}
 			}
 			m.elems.forEach(DecimalFixOp::apply);
 		});
 		log("Applied UV decimal fixer");
+		if (!decRounded.isEmpty()) {
+			warnings.add(new WarnEntry("CPM+: These UVs are between texture pixels the model file cannot store (the UV size is too big to scale up), they were rounded to whole UV units and may show shifted pixels: " + list(new ArrayList<>(decRounded))).setKey("uvRounded"));
+		}
 		if (!decFixApplied.isEmpty()) {
 			warnings.add(new WarnEntry(I18n.format("bb-label.warn.uvDecimalFixer.applied"), () -> showDecimalFixed(decFixApplied)).setInfo().setTooltip(I18n.format("bb-tooltip.warn.uvDecimalFixerApplied", I18n.get("bb-button.autoFix"))).setFixKind(WarnEntry.FixKind.VIEW_ONLY).setKey("uvDecimalFixer"));
 		}
@@ -952,8 +986,10 @@ public class BlockbenchExport {
 		List<String> bigTex = new ArrayList<>();
 		for (int i = 0; i < Texture.all.length; i++) {
 			Texture t = Texture.all.getAt(i);
-			int w = Math.max(t.width, t.uv_width);
-			int h = Math.max(t.height, t.uv_height);
+			// CPM+ : the game checks the picture's pixels (TextureProvider: MAX_TEX_SHEET_SIZE on the image block),
+			// not the UV size (a UV-512 sheet with a 256 px picture passes, a UV-64 one with 512 px does not)
+			int w = t.width;
+			int h = t.height;
 			if(w > 256 || h > 256)bigTex.add(t.name + " (" + w + "x" + h + ")");
 		}
 		if(!bigTex.isEmpty())
@@ -1974,7 +2010,8 @@ public class BlockbenchExport {
 			elem.texture = true;
 			elem.textureSize = ts;
 			UVMul m = uvMul.get(sheetOf(elem));
-			if(m != null)m.elems.add(new DecimalFixOp(cube, null, 1, 4, m, a -> elem.textureSize = ts * a));
+			// (val = ts: the sheet upscale must keep ts * scale a byte, see finishExport)
+			if(m != null)m.elems.add(new DecimalFixOp(cube, null, ts, 4, m, a -> elem.textureSize = ts * a));
 			return;
 		}
 		// CPM+ : longer than the game's 25.5 px: size x mesh scale, same mesh (FormatLimitsCheck.fitSize). CPM lays a
@@ -2129,8 +2166,13 @@ public class BlockbenchExport {
 		}
 
 		public boolean needsFix() {
+			return needsFixAt(1);
+		}
+
+		/** CPM+ : still off the whole-unit grid with the UV scale times k */
+		public boolean needsFixAt(int k) {
 			if((mode & 4) != 0)return false;
-			float m = val * mul.baseMul * ((mode & 1) != 0 ? mul.y : mul.x);
+			float m = val * mul.baseMul * k * ((mode & 1) != 0 ? mul.y : mul.x);
 			// CPM+ : Math.abs, 3.6 (-0.4) was not detected and silently rounded
 			return Math.abs(m - Math.round(m)) > 0.05f;
 		}

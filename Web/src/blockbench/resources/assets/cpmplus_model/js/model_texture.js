@@ -24,7 +24,16 @@
     }
     return null;
   }
-  function mainTexture() { return (G.Texture && (G.Texture.getDefault ? G.Texture.getDefault() : (G.Texture.selected || G.Texture.all[0]))) || null; }
+  function selectedTexture() { return (G.Texture && (G.Texture.getDefault ? G.Texture.getDefault() : (G.Texture.selected || G.Texture.all[0]))) || null; }
+  /**
+   * the texture new painted parts go on: in a CPM project the skin sheet the export uses (not whichever texture is
+   * selected: a part painted on the cape sheet showed the wrong pixels on the body), else the selected / default one
+   */
+  function mainTexture() {
+    var st = L.core.modules.model_stitch;
+    if (M.isCpm() && st && typeof st.skinTexture === 'function') { var t = st.skinTexture(); if (t) return t; }
+    return selectedTexture();
+  }
   /** UV size of a texture and how many texture pixels one UV unit is */
   function uvInfo(tex) {
     var uvW = (tex && tex.uv_width) || (G.Project && G.Project.texture_width) || 16, uvH = (tex && tex.uv_height) || (G.Project && G.Project.texture_height) || 16;
@@ -44,12 +53,116 @@
     });
     return out;
   }
+  /**
+   * the cube IS a body part the game still draws itself (CPM data 'vanilla': the base cube of an imported project that
+   * was not touched). The game maps such a part over the WHOLE skin sheet, like any player skin, whatever UV the cube
+   * shows in Blockbench.
+   */
+  function isVanillaPart(c) {
+    try { var d = c && c.cpm_data ? JSON.parse(c.cpm_data) : null; return !!(d && d.vanilla); } catch (e) { return false; }
+  }
   // the vanilla player on a 64 x 64 skin: [u, v, width, height, depth] (box UV templates), base + 2nd layer
   var VANILLA = [[0, 0, 8, 8, 8], [32, 0, 8, 8, 8], [16, 16, 8, 12, 4], [16, 32, 8, 12, 4], [40, 16, 4, 12, 4], [40, 32, 4, 12, 4],
     [32, 48, 4, 12, 4], [48, 48, 4, 12, 4], [0, 16, 4, 12, 4], [0, 32, 4, 12, 4], [16, 48, 4, 12, 4], [0, 48, 4, 12, 4]];
   /** the face rects of a box UV template at (u, v) for a box w (x) * h (y) * d (z): the two top corners stay out */
   function boxRects(u, v, w, h, d) {
     return [[u + d, v, u + d + w, v + d], [u + d + w, v, u + d + 2 * w, v + d], [u, v + d, u + 2 * d + 2 * w, v + d + h]];
+  }
+  /** the face UVs Blockbench gives a box-UV cube (its Cube preview updateUV, mirror included), without needing its mesh */
+  function boxFaces(c) {
+    var x = Math.abs(c.to[0] - c.from[0]), y = Math.abs(c.to[1] - c.from[1]), z = Math.abs(c.to[2] - c.from[2]), u = c.uv_offset ? c.uv_offset[0] : 0, v = c.uv_offset ? c.uv_offset[1] : 0;
+    // [from u, from v, size u, size v] like Blockbench's face_list
+    var F = { east: [0, z, z, y], west: [z + x, z, z, y], up: [z + x, z, -x, -z], down: [z + 2 * x, 0, -x, z], south: [2 * z + x, z, x, y], north: [z, z, x, y] };
+    if (c.mirror_uv) {
+      FACES.forEach(function (k) { F[k][0] += F[k][2]; F[k][2] *= -1; });
+      var e = F.east; F.east = F.west; F.west = e;
+    }
+    var out = {};
+    FACES.forEach(function (k) { var f = F[k]; out[k] = [f[0] + u, f[1] + v, f[0] + f[2] + u, f[1] + f[3] + v]; });
+    return out;
+  }
+
+  // =================================================================== the skin's own layout
+  /**
+   * UV units per model unit of the player's own body on this sheet: 1 = the 64 x 64 layout (also a sheet grown from one:
+   * the skin stays in its top left), 8 = an HD skin from the CPM editor (UV size 512, the game maps the body over the
+   * whole sheet). Told by the body's base cubes: one the game still draws itself -> UV width / 64; a box-UV one -> 1; a
+   * per-face one -> its north face's UV width / its width. null = no base cube on this sheet.
+   * o = {cubes, uses (a face shows this sheet), uvW} to read a model that is not the open one (Juntar).
+   */
+  function layoutScale(tex, o) {
+    o = o || {};
+    var uvW = o.uvW || uvInfo(tex).uvW, k = null;
+    var uses = o.uses || function (f) {
+      if (f.texture === false || f.texture === null || f.texture === undefined) return false;
+      var t = typeof f.getTexture === 'function' ? f.getTexture() : null;
+      return !t || t === tex;
+    };
+    (o.cubes || M.allCubes()).some(function (c) {
+      if (typeof M.isBase !== 'function' || !M.isBase(c)) return false;
+      var f = c.faces && c.faces.north; if (!f || !uses(f)) return false;
+      if (isVanillaPart(c)) { k = uvW / 64; return true; }
+      if (c.box_uv) { k = 1; return true; }
+      var w = Math.abs(c.to[0] - c.from[0]), u = f.uv ? Math.abs(f.uv[2] - f.uv[0]) : 0;
+      if (w > 1e-6 && u > 1e-6) { k = u / w; return true; }
+      return false;
+    });
+    return k;
+  }
+  /**
+   * the scale new paintings are placed with on this sheet: its layout scale when that is a whole number above 1, else 1.
+   * A part painted for a 64 skin goes onto an HD skin from the CPM editor that many times bigger in UV units (the same
+   * share of the sheet, the same look) - it was put in at 1/8 of the body's pixels, and the 'HD' step multiplied the
+   * whole skin by 8 (512 -> 4096, 2048 -> 16384: over CPM's limit).
+   */
+  function unitScale(tex, o) {
+    // ponytail: no base cube to tell (a body all hidden or deleted) = 1, the old behaviour; a whole-sheet guess there made
+    // a big sheet grown for a custom model hand out 8 x bigger areas
+    var k = tex ? layoutScale(tex, o) : null;
+    return k && k > 1.0001 && Math.abs(k - Math.round(k)) < 1e-3 ? Math.round(k) : 1;
+  }
+
+  // =================================================================== the body as the model's own cubes
+  // the 2nd layer of each body part on a 64 x 64 skin: [u, v of its box template, how much bigger (inflate)]
+  var LAYER2 = { head: [32, 0, 0.5], body: [16, 32, 0.25], right_arm: [40, 32, 0.25], left_arm: [48, 48, 0.25], right_leg: [0, 32, 0.25], left_leg: [0, 48, 0.25] };
+  /** the body parts on this sheet the game still draws itself (base cubes of an imported project, untouched) */
+  function vanillaBody(tex) {
+    if (!tex || !M.isCpm() || typeof M.isBase !== 'function') return [];
+    return M.allCubes().filter(function (c) { return LAYER2[c.name] && isVanillaPart(c) && M.isBase(c) && faceRects(c, tex).length > 0; });
+  }
+  /**
+   * BEFORE a sheet's UV area grows (Mais espaço na textura, Arrumar UV, Juntar texturas, the library / Juntar / Converter
+   * making room): the game maps a body part it still draws itself over the WHOLE sheet, so on the bigger sheet the body
+   * showed the wrong pixels in game. Those base cubes become the model's own cubes (the export writes them as cubes),
+   * with the 2nd layer (hat, jacket, sleeves, pants) as cubes of their own beside them; on a sheet whose layout is k times
+   * the 64 one (HD from the CPM editor) both get per-face UV k times the box template. Same look, same pixels.
+   * Inside the caller's undo edit, whose 'before' holds the cubes (the vanillaBody list) -> the new 2nd-layer cubes.
+   */
+  function ownBody(tex, cubes) {
+    cubes = cubes || vanillaBody(tex);
+    if (!cubes.length) return [];
+    var I = uvInfo(tex), k = I.uvW / 64, square = Math.abs(I.uvH - I.uvW) < 1e-6, shells = [];
+    function place(c) {
+      var r = boxFaces(c);
+      if (Math.abs(k - 1) < 1e-6) { FACES.forEach(function (f) { if (c.faces[f]) c.faces[f].uv = r[f]; }); return; }
+      c.box_uv = false; if (c.autouv !== undefined) c.autouv = 0;
+      FACES.forEach(function (f) { if (c.faces[f]) { c.faces[f].uv = r[f].map(function (v) { return v * k; }); c.faces[f].rotation = 0; } });
+    }
+    function dataOf(c) { try { var d = c.cpm_data ? JSON.parse(c.cpm_data) : {}; return d && typeof d === 'object' ? d : {}; } catch (e) { return {}; } }
+    cubes.forEach(function (c) {
+      var d = dataOf(c); delete d.vanilla; c.cpm_data = JSON.stringify(d);
+      var l2 = LAYER2[c.name];
+      // an old 64 x 32 skin has no 2nd layer but the hat
+      if (l2 && (square || c.name === 'head')) {
+        var s = M.duplicateNode(c), sd = dataOf(s);
+        delete sd.vanilla; sd.l2 = true; s.cpm_data = JSON.stringify(sd);
+        s.name = T('layer2.name', c.name); s.inflate = M.snap((c.inflate || 0) + l2[2]);
+        s.box_uv = true; s.mirror_uv = false; s.uv_offset = [l2[0], l2[1]];
+        place(s); shells.push(s);
+      }
+      if (c.box_uv) place(c);
+    });
+    return shells;
   }
 
   // =================================================================== what is taken
@@ -67,10 +180,8 @@
     M.allCubes().forEach(function (c) { if (o.skip && o.skip.indexOf(c) >= 0) return; faceRects(c, tex).forEach(function (f) { mark(f.r, true); }); });
     if (M.isCpm() && o.vanilla !== false) {
       // an HD skin has the vanilla layout scaled up; a texture given more space (Mais espaço na textura) keeps the 64 x 64
-      // skin in its top left: the body's base parts tell which (their UVs stay inside 64 x 64)
-      var k = I.uvW / 64, maxUV = 0;
-      if (typeof M.isBase === 'function') M.allCubes().forEach(function (c) { if (M.isBase(c)) faceRects(c, tex).forEach(function (f) { maxUV = Math.max(maxUV, f.r[2], f.r[3]); }); });
-      if (maxUV > 0 && maxUV <= 64.01) k = 1;
+      // skin in its top left: the body's base parts tell which (no base part: scaled to the whole sheet)
+      var k = layoutScale(tex); if (k === null) k = I.uvW / 64;
       if (Math.abs(I.uvH / I.uvW - 1) < 1e-6 || Math.abs(I.uvH / I.uvW - 0.5) < 1e-6) VANILLA.forEach(function (b) {
         if (b[1] * k >= I.uvH) return;
         boxRects(b[0], b[1], b[2], b[3], b[4]).forEach(function (r) { mark([r[0] * k, r[1] * k, r[2] * k, r[3] * k], false); });
@@ -89,7 +200,16 @@
     }
     return { W: W, H: H, occ: occ, owners: owners, info: I };
   }
-  function canvasOf(tex) { try { return typeof tex.getActiveCanvas === 'function' ? tex.getActiveCanvas().canvas : tex.canvas; } catch (e) { return tex && tex.canvas; } }
+  /** a texture with pixel layers (its own canvas is then what they show together) */
+  function layered(tex) { return !!(tex && tex.layers_enabled && tex.layers && tex.layers.length && tex.canvas && tex.canvas.width); }
+  /**
+   * the canvas to READ a texture's pixels from: what it shows (every layer; a pixel painted on another layer than the
+   * active one counted as free space and was painted over, copies lost it). Writing goes to the active layer.
+   */
+  function canvasOf(tex) {
+    if (layered(tex)) return tex.canvas;
+    try { return typeof tex.getActiveCanvas === 'function' ? tex.getActiveCanvas().canvas : tex.canvas; } catch (e) { return tex && tex.canvas; }
+  }
   function pixelsOf(tex) {
     var cv = canvasOf(tex); if (!cv || !cv.width) return null;
     try { return cv.getContext('2d').getImageData(0, 0, cv.width, cv.height); } catch (e) { return null; }
@@ -102,22 +222,64 @@
    * rects taken; null = no room
    */
   function allocShape(map, rects) {
-    var W = map.W, H = map.H, occ = map.occ;
     var cells = rects.map(function (r) { return [Math.floor(r[0] + 1e-6), Math.floor(r[1] + 1e-6), Math.ceil(r[2] - 1e-6), Math.ceil(r[3] - 1e-6)]; }).filter(function (c) { return c[2] > c[0] && c[3] > c[1]; });
     if (!cells.length) return [0, 0];
     var bw = 0, bh = 0; cells.forEach(function (c) { bw = Math.max(bw, c[2]); bh = Math.max(bh, c[3]); });
-    // summed-area table: a rect is free when its sum is 0
-    var S = new Int32Array((W + 1) * (H + 1));
-    for (var y = 0; y < H; y++) { var row = 0; for (var x = 0; x < W; x++) { row += occ[y * W + x]; S[(y + 1) * (W + 1) + x + 1] = S[y * (W + 1) + x + 1] + row; } }
-    function free(x1, y1, x2, y2) { return !(S[y2 * (W + 1) + x2] - S[y1 * (W + 1) + x2] - S[y2 * (W + 1) + x1] + S[y1 * (W + 1) + x1]); }
-    for (var y0 = 0; y0 + bh <= H; y0++) for (var x0 = 0; x0 + bw <= W; x0++) {
-      var ok = true;
-      for (var i = 0; i < cells.length && ok; i++) { var c = cells[i]; ok = free(x0 + c[0], y0 + c[1], x0 + c[2], y0 + c[3]); }
-      if (!ok) continue;
-      cells.forEach(function (c) { for (var yy = y0 + c[1]; yy < y0 + c[3]; yy++) for (var xx = x0 + c[0]; xx < x0 + c[2]; xx++) occ[yy * W + xx] = 1; });
-      return [x0, y0];
+    // the search table lives with the map: a plan of thousands of areas builds it once (every taken cell goes through it)
+    var F = map.finder || (map.finder = finder(map.occ, map.W, map.H));
+    var at = F.find(cells, bw, bh, 1);
+    if (at) F.mark(cells, at[0], at[1]);
+    return at;
+  }
+  /**
+   * First-fit search on an occupancy grid (UV units, 1 = taken) that stays fast from one call to the next: for every
+   * cell it keeps how many free cells start there going right ('run', 0 = taken) and the longest run of each row. The
+   * answer is the one of trying every spot top-left first on the step grid; taking a spot rebuilds only its rows.
+   * (A summed-area table rebuilt for every area made big plans take tens of seconds.)
+   * -> {find(cells, w, h, step) -> [x, y] | null, mark(cells, x, y)}; cells = [[x1, y1, x2, y2]] relative to the spot,
+   * none negative, w * h = their bounding size. Whoever writes occ directly afterwards must build a new finder.
+   */
+  function finder(occ, W, H) {
+    var run = new Int32Array(W * H), rowMax = new Int32Array(H);
+    function row(y) {
+      var r = 0, m = 0, o = y * W;
+      for (var x = W - 1; x >= 0; x--) { r = occ[o + x] ? 0 : r + 1; run[o + x] = r; if (r > m) m = r; }
+      rowMax[y] = m;
     }
-    return null;
+    for (var y = 0; y < H; y++) row(y);
+    return {
+      find: function (cells, w, h, step) {
+        step = step || 1;
+        if (w > W || h > H) return null;
+        var i, c, yy;
+        for (var y0 = 0; y0 + h <= H; y0 += step) {
+          // no row of this band can hold the area at all: next band
+          var can = true;
+          for (i = 0; i < cells.length && can; i++) { c = cells[i]; for (yy = y0 + c[1]; yy < y0 + c[3]; yy++) if (rowMax[yy] < c[2] - c[0]) { can = false; break; } }
+          if (!can) continue;
+          var x0 = 0;
+          while (x0 + w <= W) {
+            var jump = 0;
+            for (i = 0; i < cells.length && !jump; i++) {
+              c = cells[i]; var need = c[2] - c[0], xs = x0 + c[0];
+              // a taken cell r cells ahead blocks every spot up to it
+              for (yy = y0 + c[1]; yy < y0 + c[3]; yy++) { var r = run[yy * W + xs]; if (r < need) { jump = r + 1; break; } }
+            }
+            if (!jump) return [x0, y0];
+            x0 += Math.ceil(jump / step) * step;
+          }
+        }
+        return null;
+      },
+      mark: function (cells, x0, y0) {
+        var lo = H, hi = 0;
+        cells.forEach(function (c) {
+          for (var yy = y0 + c[1]; yy < y0 + c[3]; yy++) for (var xx = x0 + c[0]; xx < x0 + c[2]; xx++) occ[yy * W + xx] = 1;
+          lo = Math.min(lo, y0 + c[1]); hi = Math.max(hi, y0 + c[3]);
+        });
+        for (var y = Math.max(0, lo); y < Math.min(H, hi); y++) row(y);
+      }
+    };
   }
 
   // =================================================================== giving parts their own texture area
@@ -177,8 +339,10 @@
    * (Painter.edit: synchronous, the active layer, its offset) - every block is read before any is written
    */
   function writeBlocks(tex, ops) {
+    // read from what the texture shows (all its layers), written into the active layer
+    var src = layered(tex) ? tex.canvas.getContext('2d') : null;
     var run = function (ctx, off) {
-      var blocks = ops.map(function (o) { return { o: o, img: ctx.getImageData(o.sx - off[0], o.sy - off[1], o.w, o.h) }; });
+      var blocks = ops.map(function (o) { return { o: o, img: src ? src.getImageData(o.sx, o.sy, o.w, o.h) : ctx.getImageData(o.sx - off[0], o.sy - off[1], o.w, o.h) }; });
       blocks.forEach(function (b) { ctx.putImageData(b.img, b.o.dx - off[0], b.o.dy - off[1]); });
     };
     if (G.Painter && typeof G.Painter.edit === 'function') {
@@ -207,12 +371,63 @@
     if (entry && before.length) pixelSteps.set(entry, { tex: tex, before: before, after: after });
   }
   function onUndo(d) {
+    var q = d && d.entry && pdSteps.get(d.entry); if (q) applyAnimSnapshot(q.before);
     var s = d && d.entry && sizeSteps.get(d.entry); if (s) try { restoreSize(s.tex, s.before); } catch (e) { L.warn('could not put the texture size back', e); }
     var p = d && d.entry && pixelSteps.get(d.entry); if (p) try { putBlocks(p.tex, p.before); } catch (e) { L.warn('could not put the pixels back', e); }
   }
   function onRedo(d) {
+    var q = d && d.entry && pdSteps.get(d.entry); if (q) applyAnimSnapshot(q.after);
     var s = d && d.entry && sizeSteps.get(d.entry); if (s) try { restoreSize(s.tex, s.after); } catch (e) { L.warn('could not redo the texture size', e); }
     var p = d && d.entry && pixelSteps.get(d.entry); if (p) try { putBlocks(p.tex, p.after); } catch (e) { L.warn('could not redo the pixels', e); }
+  }
+
+  // =================================================================== CPM animated textures
+  // their areas (cpm_data tex.<sheet>.anim: start, size, from) are image PIXELS: a texture given more pixels per UV unit
+  // (Textura em HD, the library / Juntar / Converter HD step, Juntar texturas) must take them along, or the animation
+  // played a corner of its old area in game. cpm_data is not in Blockbench's undo: each step keeps the animated-texture
+  // lists before / after and Ctrl+Z / Ctrl+Y put back ONLY those (the whole cpm_data string put back would also undo
+  // project settings changed after the step, which never go through Ctrl+Z).
+  var pdSteps = new Map();
+  function sheetName(tex) {
+    var st = L.core.modules.model_stitch; if (!st || !tex) return null;
+    var n = typeof st.sheetOf === 'function' ? st.sheetOf(tex.name) : null;
+    return n || (typeof st.skinTexture === 'function' && st.skinTexture() === tex ? 'skin' : null);
+  }
+  /** every animated-texture area of tex's sheet times f -> true when one changed (call inside the tool's undo step) */
+  function scaleAnimTex(tex, f) {
+    if (!G.Project || !G.Project.cpm_data || !(Math.abs(f - 1) > 1e-9)) return false;
+    var sh = sheetName(tex), pd = null; if (!sh) return false;
+    try { pd = JSON.parse(G.Project.cpm_data); } catch (e) { return false; }
+    var list = pd && pd.tex && pd.tex[sh] && pd.tex[sh].anim;
+    if (!Array.isArray(list) || !list.length) return false;
+    list.forEach(function (m) { ['start', 'size', 'from'].forEach(function (k) { var o = m && m[k]; if (o && typeof o.x === 'number') { o.x = Math.round(o.x * f); o.y = Math.round(o.y * f); } }); });
+    G.Project.cpm_data = JSON.stringify(pd);
+    return true;
+  }
+  /** the animated-texture lists of every sheet, as a string ('' = none / no project data) */
+  function animSnapshot() {
+    try {
+      var pd = G.Project && G.Project.cpm_data ? JSON.parse(G.Project.cpm_data) : null, out = {};
+      if (pd && pd.tex) Object.keys(pd.tex).forEach(function (k) { var t = pd.tex[k]; if (t && Array.isArray(t.anim)) out[k] = t.anim; });
+      return JSON.stringify(out);
+    } catch (e) { return ''; }
+  }
+  /** puts animated-texture lists back (a snapshot string), leaving every other part of the project data as it is now */
+  function applyAnimSnapshot(snap) {
+    if (!snap || !G.Project || !G.Project.cpm_data) return;
+    try {
+      var lists = JSON.parse(snap), pd = JSON.parse(G.Project.cpm_data), changed = false;
+      Object.keys(lists).forEach(function (k) {
+        if (!pd.tex || !pd.tex[k]) return;
+        if (JSON.stringify(pd.tex[k].anim) !== JSON.stringify(lists[k])) { pd.tex[k].anim = lists[k]; changed = true; }
+      });
+      if (changed) G.Project.cpm_data = JSON.stringify(pd);
+    } catch (e) { L.warn('could not put the animated-texture areas back', e); }
+  }
+  /** after a tool's finishEdit: ties the animated-texture areas it changed (before = animSnapshot() when it started) to that step */
+  function bindAnimTex(before) {
+    var now = animSnapshot(), H = G.Undo && G.Undo.history, entry = H && H[H.length - 1];
+    if (entry && before !== now) pdSteps.set(entry, { before: before, after: now });
   }
 
   // =================================================================== Textura em HD
@@ -260,8 +475,9 @@
     if (!tex) throw new Error(T('texmap.none'));
     var f = k / density(tex);
     if (!(f > 1.0001)) return false;
-    var W = Math.round(tex.width * f), H = Math.round(tex.height * f), before = snapshot(tex);
+    var W = Math.round(tex.width * f), H = Math.round(tex.height * f), before = snapshot(tex), a0 = animSnapshot();
     G.Undo.initEdit({ textures: [tex], bitmap: true });
+    scaleAnimTex(tex, f);
     var run = function () {
       surfaces(tex).forEach(function (s) {
         var c = copyCanvas(s.ctx.canvas);
@@ -273,6 +489,7 @@
     };
     if (typeof tex.edit === 'function') tex.edit(run, { no_undo: true }); else run();
     G.Undo.finishEdit(T('hd.step'));
+    bindAnimTex(a0);
     var hist = G.Undo.history, entry = hist && hist[hist.length - 1];
     if (entry) sizeSteps.set(entry, { tex: tex, before: before, after: snapshot(tex) });
     refreshTexture(tex);
@@ -287,8 +504,11 @@
     tex = tex || mainTexture();
     if (!tex) throw new Error(T('texmap.none'));
     k = k || 2;
-    var I = uvInfo(tex), before = snapshot(tex);
-    G.Undo.initEdit({ textures: [tex], bitmap: true });
+    var I = uvInfo(tex), before = snapshot(tex), body = vanillaBody(tex), shells = [];
+    function aspects(els) { return Object.assign({ textures: [tex], bitmap: true }, body.length ? { elements: els, outliner: true } : {}); }
+    G.Undo.initEdit(aspects(body.slice()));
+    // the body first, with the size the sheet has now
+    shells = ownBody(tex, body);
     var run = function () {
       surfaces(tex).forEach(function (s) {
         var c = copyCanvas(s.ctx.canvas);
@@ -299,7 +519,8 @@
     };
     if (typeof tex.edit === 'function') tex.edit(run, { no_undo: true }); else run();
     tex.uv_width = I.uvW * k; tex.uv_height = I.uvH * k;
-    G.Undo.finishEdit(T('grow.step'));
+    G.Undo.finishEdit(T('grow.step'), aspects(body.concat(shells)));
+    if (shells.length) M.refresh();
     var hist = G.Undo.history, entry = hist && hist[hist.length - 1];
     if (entry) sizeSteps.set(entry, { tex: tex, before: before, after: snapshot(tex) });
     refreshTexture(tex);
@@ -348,7 +569,7 @@
   }
   var mdlg = null;
   function openMap() {
-    var tex = mainTexture();
+    var tex = selectedTexture();
     if (!tex) { G.Blockbench.showQuickMessage(T('texmap.none'), 2500); return null; }
     var st = mapStats(tex), m = st.map, scale = Math.max(2, Math.floor(384 / Math.max(m.W, m.H)));
     var cv = document.createElement('canvas'); cv.width = m.W * scale; cv.height = m.H * scale; cv.className = 'cmp_texmap';
@@ -373,7 +594,7 @@
   /** Textura em HD window: how many pixels per UV unit (only the steps above what the texture has now) */
   var hdlg = null;
   function openHD() {
-    var tex = mainTexture();
+    var tex = selectedTexture();
     if (!tex) { G.Blockbench.showQuickMessage(T('texmap.none'), 2500); return null; }
     var d = density(tex), I = uvInfo(tex), opts = {}, first = null;
     [2, 4, 8, 16].forEach(function (k) { if (k > d + 1e-6) { opts[String(k)] = T('hd.opt', k, Math.round(I.uvW * k), Math.round(I.uvH * k)); if (!first) first = String(k); } });
@@ -397,7 +618,7 @@
   api.install = function () {
     try {
       G.Blockbench.on('undo', onUndo); G.Blockbench.on('redo', onRedo);
-      L.onUninstall(function () { G.Blockbench.removeListener('undo', onUndo); G.Blockbench.removeListener('redo', onRedo); pixelSteps.clear(); sizeSteps.clear(); });
+      L.onUninstall(function () { G.Blockbench.removeListener('undo', onUndo); G.Blockbench.removeListener('redo', onRedo); pixelSteps.clear(); sizeSteps.clear(); pdSteps.clear(); });
     } catch (e) { }
     M.register({ id: 'cpmplus_model_duptex', sec: 'texture', icon: 'library_add', key: 'duptex', mode: 'edit', need: 'sel', spots: ['edit', 'cube', 'group'], run: function () {
       try { var r = duplicateWithTexture(); G.Blockbench.showQuickMessage(T('duptex.done', r.cubes.length), 1800); }
@@ -411,11 +632,13 @@
     if (hdlg) { try { hdlg.close(); } catch (e) { } hdlg = null; }
   };
   // for the other modules (library, merge, slice, 2nd layer) and QA
-  api.uvInfo = uvInfo; api.faceRects = faceRects; api.occupancy = occupancy; api.alloc = alloc; api.allocShape = allocShape; api.planAreas = planAreas; api.applyAreas = applyAreas;
+  api.uvInfo = uvInfo; api.faceRects = faceRects; api.occupancy = occupancy; api.alloc = alloc; api.allocShape = allocShape; api.finder = finder; api.planAreas = planAreas; api.applyAreas = applyAreas;
   api.writeBlocks = writeBlocks; api.pixelAspects = pixelAspects; api.grabBlocks = grabBlocks; api.putBlocks = putBlocks; api.bindPixels = bindPixels;
-  api.textureOf = textureOf; api.mainTexture = mainTexture; api.boxRects = boxRects; api.pixelsOf = pixelsOf; api.canvasOf = canvasOf;
+  api.textureOf = textureOf; api.mainTexture = mainTexture; api.boxRects = boxRects; api.pixelsOf = pixelsOf; api.canvasOf = canvasOf; api.isVanillaPart = isVanillaPart;
   api.duplicateWithTexture = function (nodes) { return duplicateWithTexture(nodes); };
   api.mapStats = mapStats; api.openMap = openMap;
   api.makeHD = makeHD; api.density = density; api.openHD = openHD; api.growUV = growUV;
+  api.scaleAnimTex = scaleAnimTex; api.animSnapshot = animSnapshot; api.applyAnimSnapshot = applyAnimSnapshot; api.bindAnimTex = bindAnimTex; api.layered = layered;
+  api.layoutScale = layoutScale; api.unitScale = unitScale; api.vanillaBody = vanillaBody; api.ownBody = ownBody; api.boxFaces = boxFaces; api.selectedTexture = selectedTexture;
   return api;
 })

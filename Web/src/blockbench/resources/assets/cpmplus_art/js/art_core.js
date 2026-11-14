@@ -188,6 +188,21 @@
         cur.push(b);
       }
       groups.push(cur);
+      // (beta39) A chain of hues that are each within 24 degrees of the next can run through several materials: hair,
+      // leather, skin and a red shirt were ONE family, so 'Trocar cor' on the shirt changed the skin, and a ramp step
+      // from a red could land on a blue. A ramp has ONE colour per lightness: colours of about the same lightness whose
+      // hues are far apart are two materials, and the group is cut at its widest hue gap between them.
+      var parts = [];
+      groups.forEach(function (g) {
+        var h0 = g[0].H;
+        g.forEach(function (it) { it.u = (it.H - h0 + 360) % 360; });
+        var todo = [g];
+        while (todo.length) {
+          var c2 = todo.pop(), cut = mixedCut(c2);
+          if (cut < 0) parts.push(c2); else { todo.push(c2.slice(cut + 1)); todo.push(c2.slice(0, cut + 1)); }
+        }
+      });
+      groups = parts;
     }
     if (greys.length) groups.push(greys);
     var fams = [], index = {};
@@ -198,6 +213,42 @@
       fams.push(f);
     });
     return { families: fams, index: index };
+  }
+  /**
+   * where to cut a hue group (sorted by hue, .u = hue from the group's first) that holds two materials: -1 = it is one
+   * ramp. Two colours within 0.06 of lightness and more than 14 degrees apart (grey-ish ones do not count: their hue
+   * is noise) -> the widest hue gap between them.
+   */
+  function mixedCut(g) {
+    if (g.length < 2) return -1;
+    var best = null;
+    for (var shift = 0; shift < 2; shift++) {
+      var bins = {};
+      for (var i = 0; i < g.length; i++) {
+        if (g[i].C < 0.05) continue;
+        var b = Math.floor(g[i].L / 0.06 + shift * 0.5), e = bins[b];
+        if (!e) bins[b] = { lo: i, hi: i }; else e.hi = i;
+      }
+      for (var k in bins) {
+        var e2 = bins[k], span = g[e2.hi].u - g[e2.lo].u;
+        if (span > 14 && (!best || span > best.span)) best = { lo: e2.lo, hi: e2.hi, span: span };
+      }
+    }
+    if (!best) return -1;
+    var cut = best.lo, gap = -1;
+    for (var j = best.lo; j < best.hi; j++) { var d = g[j + 1].u - g[j].u; if (d > gap) { gap = d; cut = j; } }
+    return cut;
+  }
+  /**
+   * a preview that recomputes the whole texture runs a moment after the last slider move, not on every one of them
+   * (on a 2048 px skin each move froze the window for 0.3 to 0.8 s)
+   */
+  function soonRun(run, ms) {
+    var timer = null;
+    return {
+      call: function (vm) { if (timer) clearTimeout(timer); timer = setTimeout(function () { timer = null; run(vm); }, ms || 90); },
+      cancel: function () { if (timer) { clearTimeout(timer); timer = null; } }
+    };
   }
   /** unique opaque colours of an ImageData (alpha > 0), capped */
   function coloursOf(data, cap) {
@@ -459,7 +510,7 @@
     stroke.tex = o && o.texture;
     stroke.fam = null; stroke.ramps = null; stroke.snap = null; stroke.dab = 0;
     stroke.seed = fixedSeed !== null ? fixedSeed : ((stroke.seed * 1103515245 + 12345 + Date.now()) & 0x7fffffff);
-    stroke.last = null; stroke.lasts = [];
+    stroke.last = null; stroke.lasts = []; stroke.lastBy = {}; mirrorNo = 0;
   }
   function strokeRecord(x, y, px, once) {
     var k = (y << 16) ^ x, rec = stroke.map ? stroke.map.get(k) : null;
@@ -598,11 +649,26 @@
    * side keeps its own last position (the closest one within a few pixels)
    */
   function lastNear(x, y) {
-    var L = stroke.lasts || (stroke.lasts = []), best = -1, bd = 1e9;
-    for (var i = 0; i < L.length; i++) { var d = Math.abs(L[i][0] - x) + Math.abs(L[i][1] - y); if (d < bd) { bd = d; best = i; } }
-    var near = best >= 0 && bd <= 6, prev = near ? L[best].slice() : null;
-    if (near) L[best] = [x, y]; else { L.push([x, y]); if (L.length > 8) L.shift(); }
+    // (beta39: 'the closest earlier position within 6 px' took the mirrored copy for the user's own stroke on every
+    // face that mirrors onto itself, and the smudge dragged colour across the middle of the face)
+    var role = strokeRole(x, y), by = stroke.lastBy || (stroke.lastBy = {}), prev = by[role] || null;
+    by[role] = [x, y];
+    // a jump (the stroke went on to another face of the model): nothing to drag from
+    if (prev && Math.abs(prev[0] - x) + Math.abs(prev[1] - y) > 6) prev = null;
     return prev;
+  }
+  /**
+   * Which path a brush call belongs to: 'main' (the user's stroke) or 'mirror0', 'mirror1'... (mirror painting).
+   * Blockbench paints the mirrored copies of a point first and the point itself last, and writes the point to
+   * UVEditor.vue.last_brush_position before any of them (painter.js useBrushlike).
+   */
+  var mirrorNo = 0;
+  function strokeRole(x, y) {
+    var lp = null;
+    try { lp = G.UVEditor && G.UVEditor.vue && G.UVEditor.vue.last_brush_position; } catch (e) { lp = null; }
+    if (!lp || typeof lp[0] !== 'number' || !(G.Painter && G.Painter.mirror_painting)) return 'main';
+    if (lp[0] === x && lp[1] === y) { mirrorNo = 0; return 'main'; }
+    return 'mirror' + (mirrorNo++);
   }
   /**
    * The pixels of a canvas as they were when the stroke started (one copy per canvas the stroke touches). get(x, y)
@@ -611,7 +677,7 @@
    */
   function makeSnap(ctx, off) {
     var c = ctx.canvas, w = c.width, h = c.height, d = ctx.getImageData(0, 0, w, h).data;
-    var s = { ctx: ctx, w: w, h: h, off: [off[0], off[1]], d: d, done: new Map() };
+    var s = { ctx: ctx, w: w, h: h, off: [off[0], off[1]], d: d, done: new Map(), mean: new Map() };
     s.get = function (x, y) {
       x = Math.round(x); y = Math.round(y);
       var face = G.Painter && G.Painter.editing_area;
@@ -623,6 +689,26 @@
     };
     return s;
   }
+  /**
+   * the mean colour of the painted pixels around (x, y), radius r, as they were when the stroke started and inside
+   * the face being painted -> [r, g, b] or null. Kept per pixel: a soft brush asks again every time the pixel's weight
+   * grows, and a big soft brush read a thousand pixels each time (40 to 250 ms per pixel of stroke).
+   */
+  function snapMean(s, x, y, r) {
+    var key = (y * 65536 + x) * 64 + Math.min(63, r), hit = s.mean.get(key);
+    if (hit !== undefined) return hit;
+    var face = G.Painter && G.Painter.editing_area, x0 = s.off[0], y0 = s.off[1], x1 = s.off[0] + s.w - 1, y1 = s.off[1] + s.h - 1;
+    if (face && typeof face === 'object') { x0 = Math.max(x0, Math.floor(face[0])); y0 = Math.max(y0, Math.floor(face[1])); x1 = Math.min(x1, Math.ceil(face[2]) - 1); y1 = Math.min(y1, Math.ceil(face[3]) - 1); }
+    x0 = Math.max(x0, x - r); y0 = Math.max(y0, y - r); x1 = Math.min(x1, x + r); y1 = Math.min(y1, y + r);
+    var d = s.d, w = s.w, sr = 0, sg = 0, sb = 0, n = 0;
+    for (var yy = y0; yy <= y1; yy++) {
+      var i = ((yy - s.off[1]) * w + (x0 - s.off[0])) * 4;
+      for (var xx = x0; xx <= x1; xx++, i += 4) { if (d[i + 3] === 0) continue; sr += d[i]; sg += d[i + 1]; sb += d[i + 2]; n++; }
+    }
+    var out = n ? [sr / n, sg / n, sb / n] : null;
+    s.mean.set(key, out);
+    return out;
+  }
   function strokeSnap(ctx) {
     var list = stroke.snaps || (stroke.snaps = []), off = (G.Painter && G.Painter.current && G.Painter.current.offset) || [0, 0], c = ctx.canvas;
     for (var i = 0; i < list.length; i++) {
@@ -630,7 +716,7 @@
       if (s.ctx !== ctx) continue;
       if (s.w === c.width && s.h === c.height && s.off[0] === off[0] && s.off[1] === off[1]) return s;
       // the layer grew under the brush: copy it again, the pixels already done stay done
-      var again = makeSnap(ctx, off); again.done = s.done; list[i] = again;
+      var again = makeSnap(ctx, off); again.done = s.done; again.mean = s.mean; list[i] = again;
       return again;
     }
     var n = makeSnap(ctx, off); list.push(n);
@@ -651,14 +737,10 @@
       var me = snap.get(x, y); if (!me || me[3] === 0) return px;
       var a = clamp(strength * local * bs.opacity, 0, 1), key = y * 65536 + x, prev = snap.done.get(key);
       if (prev !== undefined && a <= prev + 1e-6) return px;
-      var sum = [0, 0, 0], n = 0;
-      for (var j = -r; j <= r; j++) for (var i = -r; i <= r; i++) {
-        var c = snap.get(x + i, y + j); if (!c || c[3] === 0) continue;
-        sum[0] += c[0]; sum[1] += c[1]; sum[2] += c[2]; n++;
-      }
-      if (!n) return px;
+      var mean = snapMean(snap, Math.round(x), Math.round(y), r);
+      if (!mean) return px;
       snap.done.set(key, a);
-      var rgb = lerpRgb([me[0], me[1], me[2]], [sum[0] / n, sum[1] / n, sum[2] / n], a);
+      var rgb = lerpRgb([me[0], me[1], me[2]], mean, a);
       if (useSnap) rgb = stroke.snap(rgb);
       return { r: byte(rgb[0]), g: byte(rgb[1]), b: byte(rgb[2]), a: px.a };
     });
@@ -747,6 +829,7 @@
     var b = brushBase();
     b.blend_modes = false;
     b.interval = 1;
+    b.screen_space = false;// painted in texture space: face limits + mirror painting stay on
     b.onStrokeStart = function (o) { beginStroke(o); stroke.snap = null; stroke.snaps = null; stroke.dab = 0; };
     b.draw = function (o) { smudgeDab(o); };
     smudge.tool = makeTool('cpmplus_art_smudge', 'cpmplus.art.smudge', 'blur_on', b);
@@ -917,7 +1000,15 @@
         var m = P.getMirrorPaintTargets(tex, x, y, uvTag);
         if (m) {
           var s0 = P.getMirrorPaintTargets(tex, P.startPixel[0], P.startPixel[1], uvTag), el = P.current.element, fc = P.current.face;
-          m.forEach(function (f, v) { var b = s0[v]; if (!b) return; P.current.element = f.element; draw(b.x, b.y, f.x, f.y, f.uv_tag); });
+          var r0 = uvTag ? P.setupRectFromFace(uvTag, tex).slice() : null;
+          m.forEach(function (f, v) {
+            var b = s0[v]; if (!b) return;
+            P.current.element = f.element;
+            // the mirrored face IS the face being painted (the front of a head mirrors onto itself): the mirrored pass
+            // would paint the whole face again the other way round, over the gradient just drawn
+            if (r0 && f.uv_tag) { var r1 = P.setupRectFromFace(f.uv_tag, tex); if (r1 && r1[0] === r0[0] && r1[1] === r0[1] && r1[2] === r0[2] && r1[3] === r0[3]) return; }
+            draw(b.x, b.y, f.x, f.y, f.uv_tag);
+          });
           P.current.element = el; P.current.face = fc;
         }
       }
@@ -936,8 +1027,17 @@
     grad.shape = select('cpmplus_art_grad_shape', 'cpmplus.art.grad.shape', ['linear', 'radial'], 'linear', 'grad.shape', onPixel);
     var gt = G.BarItems.gradient_tool;
     if (gt && typeof gt.on === 'function') {
-      var sub = gt.on('select', function () { grad.pixelOn = !!grad.viaApi; });
+      // (beta39) The style goes off only when the USER picks Blockbench's Gradient (its button or its key). Blockbench
+      // also selects the tool again by itself (after Alt = colour picker, after a mode switch): that used to switch
+      // the style off silently and the next gradient came out as Blockbench's smooth one.
+      var sub = gt.on('select', function () { if (grad.viaApi) grad.pixelOn = true; });
       undoers.push(function () { try { if (sub) sub.delete(); } catch (e) { } });
+      var trig = gt.trigger;
+      if (typeof trig === 'function') {
+        var wrapped = function () { if (!grad.viaApi && grad.pixelOn) { grad.pixelOn = false; refreshBrushBar(); } return trig.apply(this, arguments); };
+        gt.trigger = wrapped;
+        undoers.push(function () { if (gt.trigger === wrapped) gt.trigger = trig; });
+      }
     }
     var P = G.Painter, orig = P && P.useGradientTool;
     if (typeof orig !== 'function') { warn('Painter.useGradientTool not found: the pixel art gradient is off'); return; }
@@ -1086,13 +1186,14 @@
       if (vm.live) previewPut(tex, r.data); else previewPut(tex, g.data);
       return r;
     }
+    var soon = soonRun(run);
     var dlg = new G.Dialog({
       id: 'cpmplus_art_noise', title: t('cpmplus.art.tnoise.title'), width: 560,
       component: {
         data: function () { return model; },
         mounted: function () { run(this); },
         methods: {
-          upd: function () { setOpt('tnoise.mode', this.mode); state.opt['tnoise.amount'] = +this.amount; state.opt['tnoise.cover'] = +this.cover; state.opt['tnoise.seed'] = +this.seed; saveState(); run(this); },
+          upd: function () { setOpt('tnoise.mode', this.mode); state.opt['tnoise.amount'] = +this.amount; state.opt['tnoise.cover'] = +this.cover; state.opt['tnoise.seed'] = +this.seed; saveState(); soon.call(this); },
           reseed: function () { this.seed = 1 + Math.floor(Math.random() * 99999); this.upd(); }
         },
         template: [
@@ -1119,12 +1220,13 @@
         ].join('')
       },
       onConfirm: function () {
+        soon.cancel();
         var vm = dlg.content_vue, r = run(vm, true);
         previewPut(tex, g.data);// back to the original first: the undo entry starts from it
         if (r.changed) commitPut(tex, r.data, t('cpmplus.art.tnoise.title'));
         committed = true;
       },
-      onCancel: function () { if (!committed) previewPut(tex, g.data); }
+      onCancel: function () { soon.cancel(); if (!committed) previewPut(tex, g.data); }
     });
     dlg.show();
     return dlg;
@@ -1182,13 +1284,14 @@
       if (!final) previewPut(tex, vm.live ? r.data : g.data);
       return r;
     }
+    var soon = soonRun(run);
     var dlg = new G.Dialog({
       id: 'cpmplus_art_swap', title: t('cpmplus.art.swap.title'), width: 640,
       component: {
         data: function () { return model; },
         mounted: function () { if (!this.fams.length) this.note = t('cpmplus.art.swap.empty'); else run(this); },
         methods: {
-          upd: function () { run(this); },
+          upd: function () { soon.call(this); },
           choose: function (i) { this.pick = i; this.dh = 0; this.sat = 100; this.dl = 0; run(this); },
           toColor1: function () {
             if (this.pick < 0) return;
@@ -1223,12 +1326,13 @@
         ].join('')
       },
       onConfirm: function () {
+        soon.cancel();
         var vm = dlg.content_vue, r = run(vm, true);
         previewPut(tex, g.data);
         if (r.changed) commitPut(tex, r.data, t('cpmplus.art.swap.title'));
         committed = true;
       },
-      onCancel: function () { if (!committed) previewPut(tex, g.data); }
+      onCancel: function () { soon.cancel(); if (!committed) previewPut(tex, g.data); }
     });
     dlg.show();
     return dlg;
@@ -1322,9 +1426,26 @@
     return out;
   })();
   /** how covered a point is by the OTHER cubes (0..1): rays of length 'range' in the hemisphere of the normal */
+  /**
+   * the boxes by place: cells of at least 4 units, every box in the cells its box grown by 'range' touches (a box
+   * over thousands of cells goes to a list asked every time). beta39: every texel looked at every cube of the model
+   * (7000 cubes on a 1024 px skin: 168 s and 530 MB with the window frozen).
+   */
+  function boxGrid(boxes, range) {
+    var cs = Math.max(4, range * 2), map = new Map(), big = [];
+    function key(ix, iy, iz) { return ((ix + 4096) * 8192 + (iy + 4096)) * 8192 + (iz + 4096); }
+    boxes.forEach(function (b) {
+      var x0 = Math.floor((b.amin[0] - range) / cs), x1 = Math.floor((b.amax[0] + range) / cs), y0 = Math.floor((b.amin[1] - range) / cs), y1 = Math.floor((b.amax[1] + range) / cs), z0 = Math.floor((b.amin[2] - range) / cs), z1 = Math.floor((b.amax[2] + range) / cs);
+      if (!(x1 - x0 < 16 && y1 - y0 < 16 && z1 - z0 < 16)) { big.push(b); return; }
+      for (var ix = x0; ix <= x1; ix++) for (var iy = y0; iy <= y1; iy++) for (var iz = z0; iz <= z1; iz++) { var k = key(ix, iy, iz), l = map.get(k); if (!l) { l = []; map.set(k, l); } l.push(b); }
+    });
+    return { range: range, at: function (o) { var l = map.get(key(Math.floor(o[0] / cs), Math.floor(o[1] / cs), Math.floor(o[2] / cs))); return big.length ? (l ? l.concat(big) : big) : (l || NO_BOXES); } };
+  }
+  var NO_BOXES = [];
   function occlusion(p, n, own, boxes, range) {
     var T = G.THREE, o = [p[0] + n[0] * 0.01, p[1] + n[1] * 0.01, p[2] + n[2] * 0.01];
-    var near = boxes.filter(function (b) {
+    if (!boxes.grid || boxes.grid.range !== range) boxes.grid = boxGrid(boxes, range);
+    var near = boxes.grid.at(o).filter(function (b) {
       return b.cube !== own && o[0] > b.amin[0] - range && o[0] < b.amax[0] + range && o[1] > b.amin[1] - range && o[1] < b.amax[1] + range && o[2] > b.amin[2] - range && o[2] < b.amax[2] + range;
     });
     if (!near.length) return 0;
@@ -1332,28 +1453,36 @@
     var tx = [a[1] * n[2] - a[2] * n[1], a[2] * n[0] - a[0] * n[2], a[0] * n[1] - a[1] * n[0]], tl = Math.sqrt(tx[0] * tx[0] + tx[1] * tx[1] + tx[2] * tx[2]);
     tx = [tx[0] / tl, tx[1] / tl, tx[2] / tl];
     var by = [n[1] * tx[2] - n[2] * tx[1], n[2] * tx[0] - n[0] * tx[2], n[0] * tx[1] - n[1] * tx[0]];
-    var locals = near.map(function (b) { var lo = new T.Vector3(o[0], o[1], o[2]).applyMatrix4(b.inv); return { b: b, o: [lo.x, lo.y, lo.z] }; });
-    // a point inside another cube is fully covered (hidden texel)
-    for (var k = 0; k < locals.length; k++) {
-      var L = locals[k];
-      if (L.o[0] > L.b.bmin[0] && L.o[0] < L.b.bmax[0] && L.o[1] > L.b.bmin[1] && L.o[1] < L.b.bmax[1] && L.o[2] > L.b.bmin[2] && L.o[2] < L.b.bmax[2]) return 1;
+    // the point in each near cube's own frame: plain numbers from the cube's inverse matrix (three.js keeps a
+    // matrix column by column). One Vector3 per cube and per ray was most of the time of a big model.
+    var nn = near.length, lo = new Float64Array(nn * 3), k, e, b;
+    for (k = 0; k < nn; k++) {
+      b = near[k]; e = b.e || (b.e = b.inv.elements);
+      var lx = e[0] * o[0] + e[4] * o[1] + e[8] * o[2] + e[12], ly = e[1] * o[0] + e[5] * o[1] + e[9] * o[2] + e[13], lz = e[2] * o[0] + e[6] * o[1] + e[10] * o[2] + e[14];
+      // a point inside another cube is fully covered (hidden texel)
+      if (lx > b.bmin[0] && lx < b.bmax[0] && ly > b.bmin[1] && ly < b.bmax[1] && lz > b.bmin[2] && lz < b.bmax[2]) return 1;
+      lo[k * 3] = lx; lo[k * 3 + 1] = ly; lo[k * 3 + 2] = lz;
     }
-    var hits = 0;
-    HEMI.forEach(function (h) {
-      var d = [tx[0] * h[0] + by[0] * h[1] + n[0] * h[2], tx[1] * h[0] + by[1] * h[1] + n[1] * h[2], tx[2] * h[0] + by[2] * h[1] + n[2] * h[2]];
-      for (var j = 0; j < locals.length; j++) {
-        var b = locals[j].b, lo = locals[j].o, dv = new T.Vector3(d[0], d[1], d[2]).transformDirection(b.inv), dl = [dv.x, dv.y, dv.z];
+    var hits = 0, dl = [0, 0, 0];
+    for (var hi = 0; hi < HEMI.length; hi++) {
+      var h = HEMI[hi];
+      var d0 = tx[0] * h[0] + by[0] * h[1] + n[0] * h[2], d1 = tx[1] * h[0] + by[1] * h[1] + n[1] * h[2], d2 = tx[2] * h[0] + by[2] * h[1] + n[2] * h[2];
+      for (var j = 0; j < nn; j++) {
+        b = near[j]; e = b.e;
+        dl[0] = e[0] * d0 + e[4] * d1 + e[8] * d2; dl[1] = e[1] * d0 + e[5] * d1 + e[9] * d2; dl[2] = e[2] * d0 + e[6] * d1 + e[10] * d2;
+        var len = Math.sqrt(dl[0] * dl[0] + dl[1] * dl[1] + dl[2] * dl[2]) || 1;
         var tmin = 0, tmax = range, ok = true;
         for (var ax = 0; ax < 3 && ok; ax++) {
-          if (Math.abs(dl[ax]) < 1e-9) { if (lo[ax] < b.bmin[ax] || lo[ax] > b.bmax[ax]) ok = false; continue; }
-          var t1 = (b.bmin[ax] - lo[ax]) / dl[ax], t2 = (b.bmax[ax] - lo[ax]) / dl[ax];
+          var dv = dl[ax] / len, p0 = lo[j * 3 + ax];
+          if (Math.abs(dv) < 1e-9) { if (p0 < b.bmin[ax] || p0 > b.bmax[ax]) ok = false; continue; }
+          var t1 = (b.bmin[ax] - p0) / dv, t2 = (b.bmax[ax] - p0) / dv;
           if (t1 > t2) { var tt = t1; t1 = t2; t2 = tt; }
           if (t1 > tmin) tmin = t1; if (t2 < tmax) tmax = t2;
           if (tmin > tmax) ok = false;
         }
-        if (ok) { hits++; return; }
+        if (ok) { hits++; break; }
       }
-    });
+    }
     return hits / HEMI.length;
   }
   var LIGHT = { top: [0, 1, 0], top_front: [0, 0.8, -0.6], top_left: [0.6, 0.8, 0] };
@@ -1363,9 +1492,10 @@
     if (o.face) s += o.face * (u.n[0] * Lv[0] + u.n[1] * Lv[1] + u.n[2] * Lv[2]);
     if (o.vertical && yrange[1] > yrange[0] + 1e-6) s += o.vertical * (2 * (u.p[1] - yrange[0]) / (yrange[1] - yrange[0]) - 1);
     if (o.ao) {
-      var key = (o.range || 3) + '|' + u.p.join(',') + '|' + u.n.join(','), occ = aoCache.get(key);
-      if (occ === undefined) { occ = occlusion(u.p, u.n, u.cube, boxes, o.range || 3); aoCache.set(key, occ); }
-      s -= o.ao * occ;
+      // kept with the texel itself (a text key per texel was most of the memory of a big skin)
+      var rg = o.range || 3;
+      if (u.occR !== rg) { u.occ = occlusion(u.p, u.n, u.cube, boxes, rg); u.occR = rg; }
+      s -= o.ao * u.occ;
     }
     if (o.edges === 'bevel') { if (u.edge & 1) s += o.edge || 1; if (u.edge & 2) s -= o.edge || 1; }
     else if (o.edges === 'contour' && u.edge) s -= o.edge || 1;
@@ -1431,10 +1561,16 @@
   function openAutoShade() {
     var hasSel = selectedCubes().length > 0, prep = prepareAutoShade(hasSel ? 'selected' : 'all'), committed = false, timer = null;
     if (!Object.keys(prep.table.tex).length) { G.Blockbench.showQuickMessage(t('cpmplus.art.as.noCubes'), 3000); return null; }
-    var model = Object.assign(autoShadeDefaults(), { scope: hasSel ? 'selected' : 'all', hasSel: hasSel, live: true, note: '', busy: false });
+    var texelCount = 0;
+    Object.keys(prep.table.tex).forEach(function (u) { texelCount += prep.table.tex[u].map.size; });
+    // a big job (many pixels on many cubes): the live preview starts switched off
+    var big = texelCount > 250000 && prep.table.boxes.length > 1500;
+    var model = Object.assign(autoShadeDefaults(), { scope: hasSel ? 'selected' : 'all', hasSel: hasSel, live: !big, note: '', busy: false });
     function params(vm) { return { scope: vm.scope, light: vm.light, face: +vm.face, vertical: +vm.vertical, ao: +vm.ao, range: +vm.range, edges: vm.edges, edge: +vm.edge, tone: vm.tone, step: +vm.step, dither: vm.dither }; }
     function restoreAll() { Object.keys(prep.originals).forEach(function (u) { var g = prep.originals[u]; previewPut(prep.table.tex[u].tex, g.data); }); }
     function run(vm, final) {
+      // preview off: nothing is worked out (on a big model one pass takes seconds), the textures show as they were
+      if (!final && !vm.live) { restoreAll(); vm.note = big ? t('cpmplus.art.as.big', texelCount) : ''; return null; }
       var r = autoShadeImages(prep.table, prep.originals, params(vm), prep.ao), n = 0;
       Object.keys(r.byTex).forEach(function (u) { n += r.byTex[u].changed; });
       vm.note = t('cpmplus.art.as.count', n, r.texels);
@@ -1448,7 +1584,8 @@
       id: 'cpmplus_art_autoshade', title: t('cpmplus.art.as.title'), width: 640,
       component: {
         data: function () { return model; },
-        mounted: function () { run(this); },
+        // the window first, the first picture right after it (a big model takes a moment)
+        mounted: function () { later(this); },
         methods: {
           upd: function () {
             var p = params(this);
@@ -1535,7 +1672,7 @@
           toPalette: function () { var n = addToPalette(this.colors.map(parseHex)); this.note = t('cpmplus.art.ramp.added', n); },
           save: function () { saveRamp(this.colors.map(parseHex)); listRamps(this); this.note = t('cpmplus.art.ramp.saved'); },
           useRamp: function (i) { state.active = i; saveState(); this.active = i; this.note = t('cpmplus.art.ramp.activeSet', state.ramps[i] ? state.ramps[i].name : ''); },
-          delRamp: function (i) { state.ramps.splice(i, 1); if (state.active >= state.ramps.length) state.active = state.ramps.length - 1; saveState(); listRamps(this); },
+          delRamp: function (i) { state.ramps.splice(i, 1); if (i < state.active) state.active--; if (state.active >= state.ramps.length) state.active = state.ramps.length - 1; this.active = state.active; saveState(); listRamps(this); },
           rampToPalette: function (i) { var n = addToPalette((state.ramps[i].colors || []).map(parseHex).filter(Boolean)); this.note = t('cpmplus.art.ramp.added', n); },
           fromTexture: function () {
             var tex = G.Texture && (G.Texture.selected || G.Texture.getDefault && G.Texture.getDefault());

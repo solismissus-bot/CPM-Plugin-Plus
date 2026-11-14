@@ -4,14 +4,17 @@
  * without overlaps.
  * - exact pixels: every painted area is copied pixel for pixel to its new spot and the UVs follow by the same shift
  *   (whole UV units: CPM keeps UVs as whole numbers; an HD skin moves by whole skin pixels, its density is kept);
- * - shared on purpose stays shared: faces / cubes that show the very same pixels (mirrored twins, repeated parts, one
- *   area inside another, the same box template) move together; a box-UV cube moves its whole template (stays box UV),
- *   per-face cubes are packed face by face;
+ * - what shares pixels stays shared, always: faces / cubes that show the same pixels (mirrored twins, repeated parts,
+ *   one area inside another, the same box template) AND areas that only cross each other (a palette, a sprite reused
+ *   with another crop) move together as one piece; a box-UV cube moves its whole template (stays box UV); the faces
+ *   of a per-face cube that sit side by side (an unwrap) stay side by side (a checkbox, on), the others are packed
+ *   face by face;
  * - never moved: the player's own skin (head, body, arms, legs and the 2nd layer areas of the 64 x 64 layout) and what
  *   shares pixels with it, CPM animated-texture areas, the areas of parts outside the choice, pictures no part uses,
  *   faces on other textures; colour cubes have no texture area (untouched);
- * - accidental overlaps (two different paintings crossing each other: the 'uv' rows of Conferir modelo): each part gets
- *   its own copy of its pixels (a checkbox, on);
+ * - crossing paintings can be told apart on request (two different paintings using the same pixels by accident: the
+ *   'uv' rows of Conferir modelo): each part gets its own copy of its pixels. A checkbox, OFF (beta39: it was on and
+ *   undid links of the model that were right);
  * - the freed old areas become transparent (a checkbox, on); 'Mais espaco na textura' (64 -> 128 UV, pixels kept top
  *   left) when it does not fit;
  * - the window shows the skin before / after and the numbers (area used, largest free space, areas moved, pixels freed);
@@ -50,6 +53,21 @@
   function inR(a, b) { return a[0] >= b[0] - 1e-4 && a[1] >= b[1] - 1e-4 && a[2] <= b[2] + 1e-4 && a[3] <= b[3] + 1e-4; }
   /** the UV cells (whole units) a rect touches */
   function cellsOf(r) { return [Math.floor(r[0] + EPS), Math.floor(r[1] + EPS), Math.ceil(r[2] - EPS), Math.ceil(r[3] - EPS)]; }
+  /**
+   * the cells a rect takes on the skin: on a skin where one UV unit is not a whole number of pixels (step > 1) the area
+   * grows to whole pixels, so two areas never end up sharing a pixel (they did: a 64 px skin with a 128 UV)
+   */
+  function cellsOn(r, step) {
+    var c = cellsOf(r);
+    if (step > 1) { c[0] = Math.floor(c[0] / step) * step; c[1] = Math.floor(c[1] / step) * step; c[2] = Math.ceil(c[2] / step) * step; c[3] = Math.ceil(c[3] / step) * step; }
+    return c;
+  }
+  /** two rects side by side: they share a piece of an edge (not just a corner) and do not overlap */
+  function touching(a, b) {
+    var ox = Math.min(a[2], b[2]) - Math.max(a[0], b[0]), oy = Math.min(a[3], b[3]) - Math.max(a[1], b[1]);
+    return (Math.abs(ox) < 1e-4 && oy > 1e-4) || (Math.abs(oy) < 1e-4 && ox > 1e-4);
+  }
+  function r4(v) { return Math.round(v * 1e4); }
   /** the size CPM gives a box-UV template (whole pixels, rounded up) */
   function ceilSize(c, i) { return Math.max(0, Math.ceil(Math.abs(c.to[i] - c.from[i]) - 1e-4)); }
   function sameTpl(a, b) { for (var i = 0; i < 5; i++) if (Math.abs(a[i] - b[i]) > 1e-4) return false; return true; }
@@ -68,12 +86,7 @@
     return out;
   }
   /** an HD skin has the vanilla layout scaled up; a skin given more room keeps it top left (the base cubes tell which) */
-  function vanillaScale(skin, uw) {
-    var k = uw / 64, maxUV = 0;
-    M.allCubes().forEach(function (c) { if (M.isBase(c)) skinFaces(c, skin).forEach(function (f) { maxUV = Math.max(maxUV, f.r[2], f.r[3]); }); });
-    if (maxUV > 0 && maxUV <= 64.01) k = 1;
-    return k;
-  }
+  function vanillaScale(skin, uw) { var k = X().layoutScale(skin, { uvW: uw }); return k === null ? uw / 64 : k; }
   /** the CPM animated-texture areas of the skin (the shown area and the frames strip), UV units */
   function animRects(s) {
     var out = [];
@@ -94,17 +107,21 @@
   // =================================================================== analysis: items -> islands
   /**
    * items: a box-UV cube (its whole template), a per-face face, a vanilla template, an anchor (animated area, a face on
-   * another texture: whatever overlaps it stays). Items sharing pixels on purpose (same rect, one inside the other, the
-   * same box template) are joined; crossing areas are accidental: joined too unless fix (then each keeps its own copy).
+   * another texture: whatever overlaps it stays). Items that share pixels are joined and move as one piece, so every
+   * link of the model stays a link: the same rect, one inside the other, the same box template, and also areas that only
+   * cross each other (a palette, a sprite reused with another crop). Only with fix (off unless asked for) crossing areas
+   * are told apart and each keeps its own copy. glue (on unless switched off): the faces of one per-face cube that sit
+   * side by side (an unwrap) stay side by side.
    * Islands with something fixed (outside the choice, the player's skin, an anchor, outside the texture) stay.
    */
-  function analyse(scope, fix) {
+  function analyse(scope, fix, glue) {
     var skin = skinTex();
     if (!skin) return { why: 'noskin' };
     if (skin.frameCount > 1) return { why: 'anim', skin: skin };
     var d = dens(skin), uw = uvW(skin), uh = uvH(skin), W = Math.round(uw), H = Math.round(uh);
     if (Math.abs(d[0] - d[1]) > 1e-6 || !stepFor(d[0]) || Math.abs(uw - W) > 1e-6 || Math.abs(uh - H) > 1e-6 || !W || !H) return { why: 'odd', skin: skin };
     var s = d[0], step = stepFor(s), inScope = new Set(scope), items = [], otherFaces = 0;
+    if (W % step || H % step) return { why: 'odd', skin: skin };
     function outside(r) { return r[0] < -EPS || r[1] < -EPS || r[2] > W + EPS || r[3] > H + EPS; }
     M.allCubes().forEach(function (c) {
       var fs = skinFaces(c, skin); if (!fs.length) return;// colour cubes / nothing on the skin
@@ -148,16 +165,29 @@
       if (a.box && b.box) return sameTpl(a.tpl, b.tpl) ? 1 : 2;
       return inten ? 1 : acc ? 2 : 0;
     }
-    var cells = new Map(), seen = new Set(), accPairs = [];
+    // the very same area again (twins, repeated parts, the copies of a flipbook: thousands in a big model) is the same
+    // item for the comparisons: joined right away, only the first one is compared with the rest
+    var first = new Map(), reps = [];
     items.forEach(function (it, idx) {
+      var key = (it.anchor ? 'A' : it.box ? 'B' + it.tpl.map(r4).join(',') : 'F') + '|' + it.rects.map(function (r) { return r.map(r4).join(','); }).join(';');
+      var f = first.get(key);
+      if (f === undefined) { first.set(key, idx); reps.push(idx); } else join(f, idx);
+    });
+    // every pair is looked at once: seenWith[o] = the item o was last compared with (items are taken one at a time)
+    var cells = new Map(), seenWith = new Int32Array(n).fill(-1), accPairs = [], DENSE = 400, dense = 0;
+    reps.forEach(function (idx) {
+      var it = items[idx];
       it.rects.forEach(function (r) {
         var c = cellsOf(r);
         for (var y = Math.max(0, c[1]); y < Math.min(H, c[3]); y++) for (var x = Math.max(0, c[0]); x < Math.min(W, c[2]); x++) {
           var key = y * W + x, list = cells.get(key);
-          if (!list) { list = []; cells.set(key, list); }
+          if (!list) { cells.set(key, [idx]); continue; }
+          // hundreds of different areas on one cell are a shared palette: one piece, no pair by pair
+          if (list.length >= DENSE) { if (root(list[0]) !== root(idx)) { join(list[0], idx); dense++; } continue; }
           for (var j = 0; j < list.length; j++) {
-            var o = list[j]; if (o === idx) continue;
-            var pk = o < idx ? o * n + idx : idx * n + o; if (seen.has(pk)) continue; seen.add(pk);
+            var o = list[j]; if (o === idx || seenWith[o] === idx) continue;
+            if (!fix && root(o) === root(idx)) continue;
+            seenWith[o] = idx;
             var rl = rel(items[o], it);
             if (rl === 1) join(o, idx);
             else if (rl === 2) { if (fix) accPairs.push([o, idx]); else join(o, idx); }
@@ -166,6 +196,17 @@
         }
       });
     });
+    // the faces of one per-face cube laid out side by side (an unwrap) stay side by side
+    var glued = 0;
+    if (glue) {
+      var byCube = new Map();
+      items.forEach(function (it, idx) { if (!it.cube || it.box || it.anchor) return; var l = byCube.get(it.cube); if (!l) { l = []; byCube.set(it.cube, l); } l.push(idx); });
+      byCube.forEach(function (l) {
+        for (var a = 0; a < l.length; a++) for (var b = a + 1; b < l.length; b++) {
+          if (root(l[a]) !== root(l[b]) && touching(items[l[a]].rects[0], items[l[b]].rects[0])) { join(l[a], l[b]); glued++; }
+        }
+      });
+    }
     // ---- islands
     var byRoot = new Map(), islands = [];
     var PRIO = { base: 6, vanilla: 5, anim: 4, other: 3, outside: 2, out: 1 };
@@ -180,7 +221,7 @@
     });
     // ---- what stays: fixed islands + painted pixels no item uses
     var fixOcc = new Uint8Array(W * H), covered = new Uint8Array(W * H);
-    function markRect(occ, r) { var c = cellsOf(r); for (var y = Math.max(0, c[1]); y < Math.min(H, c[3]); y++) for (var x = Math.max(0, c[0]); x < Math.min(W, c[2]); x++) occ[y * W + x] = 1; }
+    function markRect(occ, r) { var c = cellsOn(r, step); for (var y = Math.max(0, c[1]); y < Math.min(H, c[3]); y++) for (var x = Math.max(0, c[0]); x < Math.min(W, c[2]); x++) occ[y * W + x] = 1; }
     islands.forEach(function (is) { is.rects.forEach(function (r) { markRect(covered, r); if (is.fixed) markRect(fixOcc, r); }); });
     var px = pixelsOf(skin), stray = 0;
     if (px) {
@@ -197,9 +238,12 @@
       var mx = Infinity, my = Infinity;
       is.rects.forEach(function (r) { mx = Math.min(mx, r[0]); my = Math.min(my, r[1]); });
       var o = [Math.floor(mx / step + EPS) * step, Math.floor(my / step + EPS) * step], list = [], w = 0, h = 0, occ = {};
+      // the same rect once (an island of thousands of twins has a handful of different rects)
+      var done = {};
       is.rects.forEach(function (r) {
-        var c = cellsOf(r), q = [c[0] - o[0], c[1] - o[1], c[2] - o[0], c[3] - o[1]];
+        var c = cellsOn(r, step), q = [c[0] - o[0], c[1] - o[1], c[2] - o[0], c[3] - o[1]];
         if (q[2] <= q[0] || q[3] <= q[1]) return;
+        var qk = q.join(','); if (done[qk]) return; done[qk] = 1;
         list.push(q); w = Math.max(w, q[2]); h = Math.max(h, q[3]);
         for (var y = q[1]; y < q[3]; y++) for (var x = q[0]; x < q[2]; x++) occ[y * 4096 + x] = 1;
       });
@@ -218,7 +262,7 @@
     var kept = {};
     // (a part that shares a body part's own area stays for the same reason as the player's skin)
     islands.forEach(function (is) { if (is.fixed && is.mine) { var w = is.why === 'base' ? 'vanilla' : is.why; kept[w] = (kept[w] || 0) + 1; } });
-    return { skin: skin, s: s, step: step, W: W, H: H, uw: uw, uh: uh, items: items, islands: islands, movers: movers, fixOcc: fixOcc, pairs: pairs, unfixable: unfixable, kept: kept, otherFaces: otherFaces, stray: stray, fix: !!fix };
+    return { skin: skin, s: s, step: step, W: W, H: H, uw: uw, uh: uh, items: items, islands: islands, movers: movers, fixOcc: fixOcc, pairs: pairs, unfixable: unfixable, kept: kept, otherFaces: otherFaces, stray: stray, fix: !!fix, glued: glued, dense: dense };
   }
   function pixelsOf(tex) {
     var cv = tex && tex.canvas; if (!cv || !cv.width) return null;
@@ -226,25 +270,15 @@
   }
 
   // =================================================================== layout (grid of UV units)
-  function sat(occ, W, H) {
-    var S = new Int32Array((W + 1) * (H + 1));
-    for (var y = 0; y < H; y++) { var row = 0; for (var x = 0; x < W; x++) { row += occ[y * W + x]; S[(y + 1) * (W + 1) + x + 1] = S[y * (W + 1) + x + 1] + row; } }
-    return S;
-  }
   function markCells(occ, W, cells, x0, y0) { cells.forEach(function (c) { for (var y = y0 + c[1]; y < y0 + c[3]; y++) for (var x = x0 + c[0]; x < x0 + c[2]; x++) occ[y * W + x] = 1; }); }
-  /** the first spot (top left first, on the step grid) where every cell rect of a shape is free; marks it; null = none */
-  function alloc(occ, W, H, shape, step) {
-    if (shape.w > W || shape.h > H) return null;
-    var S = sat(occ, W, H), W1 = W + 1;
-    for (var y0 = 0; y0 + shape.h <= H; y0 += step) for (var x0 = 0; x0 + shape.w <= W; x0 += step) {
-      var ok = true;
-      for (var i = 0; i < shape.cells.length && ok; i++) {
-        var c = shape.cells[i], x1 = x0 + c[0], y1 = y0 + c[1], x2 = x0 + c[2], y2 = y0 + c[3];
-        ok = !(S[y2 * W1 + x2] - S[y1 * W1 + x2] - S[y2 * W1 + x1] + S[y1 * W1 + x1]);
-      }
-      if (ok) { markCells(occ, W, shape.cells, x0, y0); return [x0, y0]; }
-    }
-    return null;
+  /**
+   * the first spot (top left first, on the step grid) where every cell rect of a shape is free; marks it; null = none.
+   * F = the search table of the grid (model_texture finder: built once per layout, not once per area)
+   */
+  function alloc(F, shape, step) {
+    var at = F.find(shape.cells, shape.w, shape.h, step);
+    if (at) F.mark(shape.cells, at[0], at[1]);
+    return at;
   }
   /** the largest free rectangle of a grid {area, w, h} */
   function largestFree(occ, W, H) {
@@ -280,8 +314,8 @@
   function repack(A, W, H) {
     var base = embed(A.fixOcc, A.W, A.H, W, H), best = null;
     ORDERS.forEach(function (cmp) {
-      var list = A.movers.slice().sort(cmp), occ = base.slice(), at = new Map();
-      for (var i = 0; i < list.length; i++) { var p = alloc(occ, W, H, list[i].shape, A.step); if (!p) return; at.set(list[i], p); }
+      var list = A.movers.slice().sort(cmp), occ = base.slice(), at = new Map(), F = X().finder(occ, W, H);
+      for (var i = 0; i < list.length; i++) { var p = alloc(F, list[i].shape, A.step); if (!p) return; at.set(list[i], p); }
       var free = largestFree(occ, W, H), bottom = 0, dist = 0;
       at.forEach(function (p, is) { bottom = Math.max(bottom, p[1] + is.shape.h); dist += Math.abs(p[0] - is.o[0]) + Math.abs(p[1] - is.o[1]); });
       var score = [-free.area, bottom, dist];
@@ -293,22 +327,24 @@
   function keepLayout(A) {
     var occ = A.fixOcc.slice(), at = new Map();
     A.movers.forEach(function (is) { if (!is.must) { markCells(occ, A.W, is.shape.cells, is.o[0], is.o[1]); at.set(is, is.o.slice()); } });
-    var list = A.movers.filter(function (is) { return is.must; }).sort(ORDERS[0]);
-    for (var i = 0; i < list.length; i++) { var p = alloc(occ, A.W, A.H, list[i].shape, A.step); if (!p) return null; at.set(list[i], p); }
+    var list = A.movers.filter(function (is) { return is.must; }).sort(ORDERS[0]), F = X().finder(occ, A.W, A.H);
+    for (var i = 0; i < list.length; i++) { var p = alloc(F, list[i].shape, A.step); if (!p) return null; at.set(list[i], p); }
     return { at: at, W: A.W, H: A.H, mode: 'keep' };
   }
 
   // =================================================================== the plan
   /**
-   * opts = {scope (cubes; default: the selection or the whole model), fix, clear, grow (true / false / undefined = the
-   * default)} -> {why} or {A, mode: 'pack' | 'keep' | 'none', fits, grow (doublings), needGrow, growTo, moves, stats ...}
+   * opts = {scope (cubes; default: the selection or the whole model), fix (only true separates crossing paintings: off
+   * by default, a link of the model is never undone unasked), faces (false = the faces of a per-face cube are packed one
+   * by one), clear, grow (true / false / undefined = the default)} -> {why} or {A, mode: 'pack' | 'keep' | 'none', fits,
+   * grow (doublings), needGrow, growTo, moves, stats ...}
    */
   function plan(opts) {
     opts = opts || {};
     var sel = M.cubesOf(M.selNodes()), scope = opts.scope || (sel.length ? sel : M.allCubes()), all = !opts.scope && !sel.length;
-    var fix = opts.fix !== false, A = analyse(scope, fix);
+    var fix = opts.fix === true, glue = opts.faces !== false, A = analyse(scope, fix, glue);
     if (A.why) return A;
-    var p = { A: A, scope: scope, all: all, fix: fix, clear: opts.clear !== false, grow: 0, needGrow: false, growTo: 0, fits: true, mode: 'none', layout: null };
+    var p = { A: A, scope: scope, all: all, fix: fix, glue: glue, clear: opts.clear !== false, grow: 0, needGrow: false, growTo: 0, fits: true, mode: 'none', layout: null };
     if (!A.movers.length) return finish(p);
     var full = null, g;
     for (g = 0; g <= MAX_GROW; g++) {
@@ -375,26 +411,51 @@
    * fixed cell), then every moving island's rects copied from the ORIGINAL pixels to their new spot (islands that stay
    * are written back too: what a clear touched under them comes back exactly)
    */
-  function compose(p, src, off) {
-    var A = p.A, s = A.s, f = 1 << p.grow, out = document.createElement('canvas');
-    out.width = src.width * f; out.height = src.height * f;
-    var g = out.getContext('2d'); g.imageSmoothingEnabled = false; g.drawImage(src, 0, 0);
-    var sg = src.getContext('2d'), ox = off ? off[0] : 0, oy = off ? off[1] : 0;
-    p.clearCells.forEach(function (i) { var x = i % A.W, y = (i - x) / A.W; g.clearRect(Math.floor(x * s) - ox, Math.floor(y * s) - oy, Math.ceil((x + 1) * s) - Math.floor(x * s), Math.ceil((y + 1) * s) - Math.floor(y * s)); });
-    var blocks = [];
+  function compose(p, src) {
+    var A = p.A, s = A.s, f = 1 << p.grow, sw = src.width, sh = src.height, ow = sw * f, oh = sh * f;
+    // the pixels are read once and written once (one read per area took seconds on a model of thousands of areas)
+    var sd = src.getContext('2d').getImageData(0, 0, sw, sh).data;
+    var out = document.createElement('canvas'); out.width = ow; out.height = oh;
+    var g = out.getContext('2d'), img = g.createImageData(ow, oh), od = img.data, y;
+    for (y = 0; y < sh; y++) od.set(sd.subarray(y * sw * 4, (y + 1) * sw * 4), y * ow * 4);
+    p.clearCells.forEach(function (i) {
+      var x = i % A.W, cy = (i - x) / A.W, x1 = Math.floor(x * s), x2 = Math.min(ow, Math.ceil((x + 1) * s)), y1 = Math.floor(cy * s), y2 = Math.min(oh, Math.ceil((cy + 1) * s));
+      for (var yy = y1; yy < y2; yy++) od.fill(0, (yy * ow + x1) * 4, (yy * ow + x2) * 4);
+    });
+    var seen = {};
     p.moves.forEach(function (m) {
       var dx = Math.round(m.shift[0] * s), dy = Math.round(m.shift[1] * s);
       m.island.rects.forEach(function (r) {
-        var x1 = Math.floor(r[0] * s + EPS), y1 = Math.floor(r[1] * s + EPS), x2 = Math.ceil(r[2] * s - EPS), y2 = Math.ceil(r[3] * s - EPS);
+        var x1 = Math.max(0, Math.floor(r[0] * s + EPS)), y1 = Math.max(0, Math.floor(r[1] * s + EPS)), x2 = Math.min(sw, Math.ceil(r[2] * s - EPS)), y2 = Math.min(sh, Math.ceil(r[3] * s - EPS));
         if (x2 <= x1 || y2 <= y1) return;
-        blocks.push({ img: sg.getImageData(x1 - ox, y1 - oy, x2 - x1, y2 - y1), x: x1 + dx - ox, y: y1 + dy - oy });
+        // the same area of a thousand twins is copied once
+        var key = x1 + ',' + y1 + ',' + x2 + ',' + y2 + ',' + dx + ',' + dy; if (seen[key]) return; seen[key] = 1;
+        var tx = x1 + dx; if (tx < 0 || tx + (x2 - x1) > ow) return;
+        for (var yy = y1; yy < y2; yy++) {
+          var ty = yy + dy; if (ty < 0 || ty >= oh) continue;
+          // always from the ORIGINAL pixels (sd), so the order of the copies does not matter
+          od.set(sd.subarray((yy * sw + x1) * 4, (yy * sw + x2) * 4), (ty * ow + tx) * 4);
+        }
       });
     });
-    blocks.forEach(function (b) { g.putImageData(b.img, b.x, b.y); });
+    g.putImageData(img, 0, 0);
     return out;
   }
+  /**
+   * a pixel surface drawn on a canvas of the whole texture: a layer has its own size, place and scale, and an area
+   * moved to a spot outside the layer's own canvas was cut off
+   */
+  function whole(tex, sf) {
+    var c = document.createElement('canvas'); c.width = tex.width; c.height = tex.height;
+    var g = c.getContext('2d'); g.imageSmoothingEnabled = false;
+    if (sf.layer) {
+      var o = sf.layer.offset || [0, 0], sc = sf.layer.scale || [1, 1];
+      g.drawImage(sf.ctx.canvas, o[0], o[1], Math.round(sf.ctx.canvas.width * sc[0]), Math.round(sf.ctx.canvas.height * sc[1]));
+    } else g.drawImage(sf.ctx.canvas, 0, 0);
+    return c;
+  }
   function snapshot(tex) {
-    return { w: tex.width, h: tex.height, uvw: tex.uv_width, uvh: tex.uv_height, s: surfaces(tex).map(function (s) { return { c: copyCanvas(s.ctx.canvas), off: s.layer && s.layer.offset ? s.layer.offset.slice() : null }; }) };
+    return { w: tex.width, h: tex.height, uvw: tex.uv_width, uvh: tex.uv_height, s: surfaces(tex).map(function (s) { return { c: copyCanvas(s.ctx.canvas), off: s.layer && s.layer.offset ? s.layer.offset.slice() : null, sc: s.layer && s.layer.scale ? s.layer.scale.slice() : null }; }) };
   }
   function refreshTexture(tex) {
     try { if (typeof tex.updateChangesAfterEdit === 'function') tex.updateChangesAfterEdit(); } catch (e) { }
@@ -408,6 +469,7 @@
         var b = snap.s[i]; if (!b) return;
         s.ctx.canvas.width = b.c.width; s.ctx.canvas.height = b.c.height; s.ctx.imageSmoothingEnabled = false; s.ctx.drawImage(b.c, 0, 0);
         if (s.layer && b.off) s.layer.offset = b.off.slice();
+        if (s.layer && b.sc) s.layer.scale = b.sc.slice();
       });
       tex.width = snap.w; tex.height = snap.h;
     };
@@ -419,7 +481,7 @@
 
   // =================================================================== applying (one undo entry)
   var steps = new Map();
-  function cubesOfPlan(p) { var out = []; p.moved.forEach(function (m) { m.island.cubes.forEach(function (c) { if (out.indexOf(c) < 0) out.push(c); }); }); return out; }
+  function cubesOfPlan(p) { var seen = new Set(), out = []; p.moved.forEach(function (m) { m.island.cubes.forEach(function (c) { if (!seen.has(c)) { seen.add(c); out.push(c); } }); }); return out; }
   function remap(p) {
     p.moved.forEach(function (m) {
       var dx = m.shift[0], dy = m.shift[1];
@@ -438,13 +500,17 @@
   function apply(p) {
     if (!p || p.why || !p.fits || p.nothing) return null;
     var A = p.A, skin = A.skin, f = 1 << p.grow, before = snapshot(skin);
-    var after = { w: Math.round(skin.width * f), h: Math.round(skin.height * f), uvw: A.uw * f, uvh: A.uh * f, s: surfaces(skin).map(function (s) { var off = s.layer && s.layer.offset ? s.layer.offset : null; return { c: compose(p, s.ctx.canvas, off), off: off ? off.slice() : null }; }) };
-    var cubes = cubesOfPlan(p), aspects = { elements: cubes, textures: [skin], bitmap: true };
+    // every surface as a canvas of the whole texture (a layer keeps place [0, 0] and scale 1 afterwards)
+    var after = { w: Math.round(skin.width * f), h: Math.round(skin.height * f), uvw: A.uw * f, uvh: A.uh * f, s: surfaces(skin).map(function (s) { return { c: compose(p, whole(skin, s)), off: s.layer ? [0, 0] : null, sc: s.layer ? [1, 1] : null }; }) };
+    // a grown skin: the body the game draws itself becomes cubes first (model_texture.ownBody), with the size it has now
+    var own = p.grow ? X().vanillaBody(skin) : [], planned = cubesOfPlan(p), shells = [];
+    var cubes = planned.concat(own.filter(function (c) { return planned.indexOf(c) < 0; })), aspects = { elements: cubes, textures: [skin], bitmap: true, outliner: own.length > 0 };
     M.edit(T('uvpack'), aspects, function () {
+      shells = X().ownBody(skin, own);
       restore(skin, after);
       if (p.grow) skin.keep_size = true;
       remap(p);
-    }, function () { return { elements: cubes, textures: [skin], bitmap: true }; });
+    }, function () { return { elements: cubes.concat(shells), textures: [skin], bitmap: true, outliner: own.length > 0 }; });
     var H = G.Undo && G.Undo.history, entry = H && H[H.length - 1];
     if (entry) steps.set(entry, { tex: skin, before: before, after: after });
     try { G.Canvas.updateAllFaces(); } catch (e) { }
@@ -462,7 +528,7 @@
    * that move framed in yellow (old spots dashed before, new spots after), crossing paintings red (before)
    */
   function picture(p, after) {
-    var A = p.A, s = A.s, W = after ? p.W : A.W, H = after ? p.H : A.H, img = after ? compose(p, A.skin.canvas, null) : A.skin.canvas;
+    var A = p.A, s = A.s, W = after ? p.W : A.W, H = after ? p.H : A.H, img = after ? compose(p, A.skin.canvas) : A.skin.canvas;
     var k = PIC / Math.max(W * s, H * s); if (k >= 1) k = Math.floor(k);
     var out = document.createElement('canvas'); out.width = Math.max(1, Math.round(W * s * k)); out.height = Math.max(1, Math.round(H * s * k));
     out.className = 'cmp_uvp_pic'; out.setAttribute('data-state', after ? 'after' : 'before');
@@ -542,9 +608,10 @@
     box.appendChild(row);
     box.appendChild(legend(p));
   }
-  function optsOf(f, base) { f = f || {}; return { fix: f.fix === undefined ? true : !!f.fix, clear: f.clear === undefined ? true : !!f.clear, grow: f.grow === undefined ? base.grow : !!f.grow }; }
+  // what is shared stays shared unless the box is ticked (it was on by default and undid links that were right)
+  function optsOf(f, base) { f = f || {}; return { fix: !!f.fix, faces: f.faces === undefined ? true : !!f.faces, clear: f.clear === undefined ? true : !!f.clear, grow: f.grow === undefined ? base.grow : !!f.grow }; }
   function open() {
-    var probe = plan({ fix: true });
+    var probe = plan({});
     if (probe.why) {
       // lang: uvpack.why.{noskin|anim|odd}
       G.Blockbench.showQuickMessage(T('uvpack.why.' + probe.why), 3000);
@@ -552,10 +619,14 @@
     }
     if (!probe.A.movers.length) { G.Blockbench.showQuickMessage(T('uvpack.none'), 3000); return null; }
     current = probe;
+    // the crossing paintings there are (the box that separates them is only offered, never on by itself)
+    var mixed = 0, need = probe;
+    try { var pf = plan({ fix: true }); if (!pf.why) { mixed = pf.A.pairs; if (pf.needGrow && !need.needGrow) need = pf; } } catch (e) { L.warn('uv pack: could not count the crossing paintings', e); }
     var form = {};
     form.clear = { label: T('uvpack.f.clear'), description: T('uvpack.f.clear.desc'), type: 'checkbox', value: true };
-    if (probe.A.pairs) form.fix = { label: T('uvpack.f.fix', probe.A.pairs), description: T('uvpack.f.fix.desc'), type: 'checkbox', value: true };
-    if (probe.needGrow) form.grow = { label: T('uvpack.f.grow', Math.round(probe.A.uw), Math.round(probe.A.uh), Math.round(probe.A.uw * (1 << probe.growTo)), Math.round(probe.A.uh * (1 << probe.growTo))), description: T('uvpack.f.grow.desc'), type: 'checkbox', value: !!probe.growDefault };
+    if (probe.A.glued) form.faces = { label: T('uvpack.f.faces', probe.A.glued), description: T('uvpack.f.faces.desc'), type: 'checkbox', value: true };
+    if (mixed) form.fix = { label: T('uvpack.f.fix', mixed), description: T('uvpack.f.fix.desc'), type: 'checkbox', value: false };
+    if (need.needGrow) form.grow = { label: T('uvpack.f.grow', Math.round(need.A.uw), Math.round(need.A.uh), Math.round(need.A.uw * (1 << need.growTo)), Math.round(need.A.uh * (1 << need.growTo))), description: T('uvpack.f.grow.desc'), type: 'checkbox', value: !!probe.growDefault };
     var base = { grow: probe.growDefault };
     // the tip, then the choices (always in view), then the numbers and the pictures (Blockbench: lines, form, component)
     dlg = new G.Dialog({

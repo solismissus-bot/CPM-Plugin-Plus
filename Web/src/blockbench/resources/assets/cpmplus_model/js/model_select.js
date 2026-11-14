@@ -107,20 +107,34 @@
   function colourKey(c) { if (M.isCpm() && c.cpm_recolor !== undefined && c.cpm_recolor !== null && c.cpm_recolor !== -1) return 'r' + c.cpm_recolor; return 'm' + (c.color === undefined ? '' : c.color); }
   /** the parts that are 'like' the selection; how = size | colour | group | twin | name */
   function similar(how) {
-    var sel = M.selCubes(), all = M.allCubes(), out = sel.slice();
+    var sel = M.selCubes(), all = M.allCubes(), out = sel.slice(), has = new Set(sel);
     if (!sel.length) return [];
-    if (how === 'size') { var ks = sel.map(sizeOf); all.forEach(function (c) { if (ks.indexOf(sizeOf(c)) >= 0 && out.indexOf(c) < 0) out.push(c); }); }
-    else if (how === 'colour') { var kc = sel.map(colourKey); all.forEach(function (c) { if (kc.indexOf(colourKey(c)) >= 0 && out.indexOf(c) < 0) out.push(c); }); }
-    else if (how === 'group') { sel.forEach(function (s) { var p = s.parent; all.forEach(function (c) { if (c.parent === p && out.indexOf(c) < 0) out.push(c); }); }); }
-    else if (how === 'name') { var kn = sel.map(function (c) { return baseName(c.name); }); all.forEach(function (c) { if (kn.indexOf(baseName(c.name)) >= 0 && out.indexOf(c) < 0) out.push(c); }); }
+    function add(c) { if (!has.has(c)) { has.add(c); out.push(c); } }
+    function byKey(keyOf) { var keys = new Set(sel.map(keyOf)); all.forEach(function (c) { if (keys.has(keyOf(c))) add(c); }); }
+    if (how === 'size') byKey(sizeOf);
+    else if (how === 'colour') byKey(colourKey);
+    else if (how === 'group') { var parents = new Set(sel.map(function (s) { return s.parent; })); all.forEach(function (c) { if (parents.has(c.parent)) add(c); }); }
+    else if (how === 'name') byKey(function (c) { return baseName(c.name); });
     else if (how === 'twin') {
+      // the box of every cube once, found by its place (beta39: every selected cube recomputed the box of every cube
+      // of the model: 13 to 19 s with one wing selected on a 7000-cube model)
+      var e = 0.01, Q = 0.5, cell = function (v) { return Math.floor(v / Q); }, grid = new Map(), boxes = new Map();
+      all.forEach(function (c) {
+        var o = M.cubeBox(c); boxes.set(c, o);
+        var k = cell(o.min.x) + ',' + cell(o.min.y) + ',' + cell(o.min.z), l = grid.get(k);
+        if (!l) { l = []; grid.set(k, l); }
+        l.push(c);
+      });
       sel.forEach(function (s) {
-        var b = M.cubeBox(s);
-        all.forEach(function (c) {
-          if (c === s || out.indexOf(c) >= 0) return;
-          var o = M.cubeBox(c), e = 0.01;
-          if (Math.abs(o.min.x + b.max.x) < e && Math.abs(o.max.x + b.min.x) < e && Math.abs(o.min.y - b.min.y) < e && Math.abs(o.max.y - b.max.y) < e && Math.abs(o.min.z - b.min.z) < e && Math.abs(o.max.z - b.max.z) < e) out.push(c);
-        });
+        var b = boxes.get(s) || M.cubeBox(s), mx = -b.max.x;// the twin's lowest x
+        for (var dx = -1; dx <= 1; dx++) for (var dy = -1; dy <= 1; dy++) for (var dz = -1; dz <= 1; dz++) {
+          var l = grid.get((cell(mx) + dx) + ',' + (cell(b.min.y) + dy) + ',' + (cell(b.min.z) + dz)); if (!l) continue;
+          for (var i = 0; i < l.length; i++) {
+            var c = l[i]; if (c === s || has.has(c)) continue;
+            var o = boxes.get(c);
+            if (Math.abs(o.min.x + b.max.x) < e && Math.abs(o.max.x + b.min.x) < e && Math.abs(o.min.y - b.min.y) < e && Math.abs(o.max.y - b.max.y) < e && Math.abs(o.min.z - b.min.z) < e && Math.abs(o.max.z - b.max.z) < e) add(c);
+          }
+        }
       });
     }
     return out;
@@ -194,6 +208,12 @@
       return old;
     });
   }
+  /** a part CPM finds by its name: a folder at the top of a CPM project (head, body, left_arm, ..._dup, cape...) or a body part's own base cube */
+  function fixedName(n) {
+    if (!M.isCpm()) return false;
+    if (M.isGroup(n)) return n.parent === 'root';
+    return M.isBase(n);
+  }
   function targets(deep) {
     var nodes = M.selNodes();
     if (!deep) return nodes;
@@ -204,7 +224,9 @@
   function rename(o, nodes) {
     nodes = nodes || targets(o.deep);
     if (!nodes.length) throw new Error(T('need.sel'));
-    var names = newNames(o, nodes), changed = nodes.filter(function (n, i) { return names[i] && names[i] !== n.name; });
+    var names = newNames(o, nodes);
+    nodes.forEach(function (n, i) { if (fixedName(n)) names[i] = n.name; });
+    var changed = nodes.filter(function (n, i) { return names[i] && names[i] !== n.name; });
     if (!changed.length) return 0;
     M.edit(T('rename'), { elements: nodes.filter(M.isCube), groups: nodes.filter(M.isGroup), outliner: true }, function () {
       nodes.forEach(function (n, i) { if (names[i] && names[i] !== n.name) n.name = names[i]; });
@@ -260,7 +282,7 @@
     try { G.Blockbench.on('canvas_select', onCanvasSelect); L.onUninstall(function () { G.Blockbench.removeListener('canvas_select', onCanvasSelect); }); } catch (e) { }
     installHover();
     ['view'].forEach(function (m) { var mm = G.MenuBar && G.MenuBar.menus && G.MenuBar.menus[m]; if (mm && Array.isArray(mm.structure)) { [cycleItem, hoverItem].forEach(function (it) { if (mm.structure.indexOf(it) < 0) { mm.structure.push(it); L.onUninstall(function () { var k = mm.structure.indexOf(it); if (k >= 0) mm.structure.splice(k, 1); }); } }); } });
-    M.register({ id: 'cpmplus_model_similar', sec: 'organize', icon: 'select_all', key: 'similar', mode: 'edit', need: 'cubes', spots: ['edit', 'cube'], submenu: similarChildren, run: function (e) { var m = new G.Menu(similarChildren()); m.open(e && e.target ? e.target : e); } });
+    M.register({ id: 'cpmplus_model_similar', sec: 'organize', icon: 'select_all', key: 'similar', mode: 'edit', need: 'cubes', spots: ['edit', 'cube'], submenu: similarChildren, run: function (e) { var m = new G.Menu(similarChildren()); m.open(e && e.target ? e.target : e && typeof e.clientX === 'number' ? e : 'mouse'); } });
     M.register({ id: 'cpmplus_model_rename', sec: 'organize', icon: 'drive_file_rename_outline', key: 'rename', mode: 'edit', need: 'sel', spots: ['edit', 'cube', 'group'], run: function () { openRename(); } });
   };
   api.uninstall = function () { if (ndlg) { try { ndlg.close(); } catch (e) { } ndlg = null; } hideTip(); };
