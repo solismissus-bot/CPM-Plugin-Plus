@@ -50,6 +50,8 @@ public class ModelPartAnimation implements IModelPart, IResolvedModelPart {
 	private String modelProfilesId;
 	/** CPM+ : called with every animation part read from a file while set (the .cpmmodel viewer collects them) */
 	public static Consumer<ModelPartAnimation> readHook;
+	/** CPM+ : a part id of the file that has no editor element (its keys are lost), for the .cpmmodel viewer */
+	public static java.util.function.IntConsumer unmappedHook;
 
 	public ModelPartAnimation(IOHelper din, ModelDefinition def) throws IOException {
 		while(true) {
@@ -337,7 +339,10 @@ public class ModelPartAnimation implements IModelPart, IResolvedModelPart {
 				AnimFrame frm = new AnimFrame(a);
 				for(int i = 0;rd.components != null && i<rd.components.length && f<rd.frames;i++) {
 					ModelElement me = byId.apply(rd.components[i]);
-					if(me == null)continue;
+					if(me == null) {
+						if(unmappedHook != null)unmappedHook.accept(rd.components[i]);
+						continue;
+					}
 					FrameData d = frm.makeData(me);
 					if(rd.pos[i] != null)d.setPos(new Vec3f(rd.pos[i][f]));
 					if(rd.rot[i] != null)d.setRot(new Vec3f((float) Math.toDegrees(rd.rot[i][f].x), (float) Math.toDegrees(rd.rot[i][f].y), (float) Math.toDegrees(rd.rot[i][f].z)));

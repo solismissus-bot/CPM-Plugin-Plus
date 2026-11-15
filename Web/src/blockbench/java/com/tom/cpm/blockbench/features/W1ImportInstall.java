@@ -21,9 +21,19 @@ public final class W1ImportInstall {
 
 	public static void install() {
 		PlusMenus.add(PlusMenus.TOP, PlusMenus.action("cpmplus_w1io_viewmodel", "cpmplus.w1io.viewer.open", "visibility", Cond.ALWAYS, ProjectConvert::openModel));
+		PlusMenus.add(PlusMenus.TOP, PlusMenus.action("cpmplus_w1io_editmodel", "cpmplus.w1io.viewer.openEdit", "edit", Cond.ALWAYS, ProjectConvert::editModel));
 		// CPM+ (beta40): only shown while a .cpmmodel is open view-only
 		PlusMenus.add(PlusMenus.TOP, PlusMenus.action("cpmplus_w1io_viewer_edit", "cpmplus.w1io.viewer.edit", "edit", Cond.CPM_ONLY, CpmModelView::isViewOnly, CpmModelView::makeEditable));
 		PluginStart.addEventListener("finished_edit", CpmModelView::onEdit);
+		// CPM+ test mode only: the animations of a .cpmmodel (base64) played by CPM's engine (beta40.2 checks)
+		com.tom.cpm.blockbench.PlusTestHooks.register("cpmmodel.sample", o -> com.tom.cpm.web.client.render.RenderSystem.withContext(() -> {
+			try {
+				String b64 = String.valueOf(jsinterop.base.Js.asPropertyMap(o).get("b64"));
+				return elemental2.promise.Promise.resolve((Object) CpmModelView.sampleB64(b64));
+			} catch (java.io.IOException e) {
+				throw new RuntimeException(e);// the test hook turns it into a rejected promise with the stack
+			}
+		}));
 	}
 
 	public static void uninstall() {

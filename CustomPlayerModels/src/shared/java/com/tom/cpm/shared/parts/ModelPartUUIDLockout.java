@@ -11,9 +11,12 @@ import com.tom.cpm.shared.io.IOHelper;
 
 public class ModelPartUUIDLockout implements IModelPart, IResolvedModelPart {
 	private UUID lockID;
+	/** CPM+ (plugin build only): the account a model file is locked to, for the .cpmmodel viewer */
+	public static java.util.function.Consumer<UUID> readHook;
 
 	public ModelPartUUIDLockout(IOHelper in, ModelDefinition def) throws IOException {
 		lockID = in.readUUID();
+		if(readHook != null)readHook.accept(lockID);
 	}
 
 	public ModelPartUUIDLockout(UUID uuid) {

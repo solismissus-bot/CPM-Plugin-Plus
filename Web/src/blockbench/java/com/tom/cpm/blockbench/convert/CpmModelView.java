@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
+import java.util.UUID;
 import java.util.function.IntFunction;
 
 import com.tom.cpl.math.Rotation;
@@ -22,6 +23,8 @@ import com.tom.cpm.blockbench.BBUI;
 import com.tom.cpm.blockbench.PlusMenus.Cond;
 import com.tom.cpm.blockbench.proxy.Project;
 import com.tom.cpm.blockbench.tools.settings.CopyProtState;
+import com.tom.cpm.blockbench.format.ProjectData;
+import com.tom.cpm.blockbench.util.OfflineUuid;
 import com.tom.cpm.blockbench.util.NativeFs;
 import com.tom.cpm.blockbench.util.PlusDialogs;
 import com.tom.cpm.blockbench.util.PopupDialogs;
@@ -51,6 +54,17 @@ import com.tom.cpm.shared.model.TextureSheetType;
 import com.tom.cpm.shared.model.render.ItemRenderer;
 import com.tom.cpm.shared.model.render.PerFaceUV;
 import com.tom.cpm.shared.model.render.VanillaModelPart;
+import com.tom.cpm.shared.animation.AnimationEngine.AnimationMode;
+import com.tom.cpm.shared.animation.AnimationRegistry;
+import com.tom.cpm.shared.animation.AnimationState;
+import com.tom.cpm.shared.animation.AnimationTrigger;
+import com.tom.cpm.shared.animation.CustomPose;
+import com.tom.cpm.shared.animation.IAnimation;
+import com.tom.cpm.shared.animation.IPose;
+import com.tom.cpm.shared.animation.VanillaPose;
+import com.tom.cpm.shared.editor.anim.AnimationEncodingData;
+import com.tom.cpm.shared.editor.util.PlayerSkinLayer;
+import com.tom.cpm.shared.parts.ModelPartUUIDLockout;
 import com.tom.cpm.shared.parts.ModelPartAnimatedTexture;
 import com.tom.cpm.shared.parts.ModelPartAnimation;
 import com.tom.cpm.shared.parts.ModelPartType;
@@ -91,6 +105,7 @@ public final class CpmModelView {
 		ImportProgress.begin();
 		try {
 			return ImportProgress.finish(build(file, new HashMap<>())).then(__ -> {
+				storePending();
 				Project.getData().putExtra(KEY, Boolean.TRUE).flush();
 				lock(false);
 				return Promise.resolve((Void) null);
@@ -145,7 +160,7 @@ public final class CpmModelView {
 	}
 
 	/** fills a fresh editor (reinit done) with the model of a .cpmmodel file; got: links downloaded before */
-	static void load(Editor editor, byte[] file, Map<Link, byte[]> got) throws IOException {
+	static ModelDefinition load(Editor editor, byte[] file, Map<Link, byte[]> got) throws IOException {
 		ModelFile mf = ModelFile.load(new ByteArrayInputStream(file));// header, fields and checksum, like the game
 		// the same layout again for what ModelFile keeps private: model data, overflow and its link
 		ByteArrayInputStream in = new ByteArrayInputStream(file);
@@ -177,6 +192,8 @@ public final class CpmModelView {
 		ModelPartAnimationNew.readHook = newAnims::add;
 		EffectCopyTransform.readHook = copies::add;
 		ModelPartAnimatedTexture.readHook = animTex::add;
+		UUID[] lock = new UUID[1];
+		ModelPartUUIDLockout.readHook = u -> lock[0] = u;
 		try {
 			// the user's own player: no size limits (PlayerSpecificConfigKey skips the checks for the client player)
 			def = loader.loadModel(data, MinecraftClientAccess.get().getClientPlayer());
@@ -188,6 +205,7 @@ public final class CpmModelView {
 			ModelPartAnimationNew.readHook = null;
 			EffectCopyTransform.readHook = null;
 			ModelPartAnimatedTexture.readHook = null;
+			ModelPartUUIDLockout.readHook = null;
 		}
 
 		editor.skinType = skinType(data);
@@ -237,10 +255,25 @@ public final class CpmModelView {
 			});
 		}
 		groups.forEach(g -> Generators.loadTextures(editor, g, editor.textures::put));// sheets the file didn't carry
+		// every part the game has must be in the editor (an animation of a part left out would lose it on save)
+		unreached.clear();
+		for(int id = 0;id < (1 << 16);id++) {
+			RenderedCube rc = def.getElementById(id);
+			// (the custom-part placeholder holds nothing once resolveAll moved the extra roots out)
+			if(rc != null && !made.containsKey(rc) && id != PlayerModelParts.CUSTOM_PART.ordinal())unreached.add(id);
+		}
+		if(!unreached.isEmpty())DomGlobal.console.warn("CPM+ .cpmmodel: parts not reached by the viewer: " + unreached);
 
 		// animations: the ids of their parts are the model's (roots included)
 		IntFunction<ModelElement> byId = id -> made.get(def.getElementById(id));
-		oldAnims.forEach(p -> p.toEditor(editor, byId));
+		unmapped.clear();
+		ModelPartAnimation.unmappedHook = unmapped::add;
+		try {
+			oldAnims.forEach(p -> p.toEditor(editor, byId));
+		} finally {
+			ModelPartAnimation.unmappedHook = null;
+		}
+		lastMade = made;
 		newAnims.forEach(p -> CpmModelAnims.toEditor(editor, p.getState(), byId));
 
 		// CPM+ (beta40): the model settings, so a converted model exports the same as the file
@@ -260,13 +293,170 @@ public final class CpmModelView {
 			editor.scalingElem.rotation = sd.getRRotation().asVec3f(false);// the exporter writes it back as it is (radians flag off)
 			editor.scalingElem.scale = new Vec3f(sd.getRScale());
 		}
-		// name, description and who may copy it: the file's own (the author's 'Clonar' choice is kept)
+		// name, description, icon and who may copy it: the file's own (the author's 'Clonar' / account lock is kept)
 		ModelDescription d = new ModelDescription();
 		d.name = def.cloneable != null && def.cloneable.name != null ? def.cloneable.name : mf.getName();
 		d.desc = def.cloneable != null && def.cloneable.desc != null ? def.cloneable.desc : mf.getDesc();
-		d.copyProtection = def.cloneable != null ? CopyProtection.CLONEABLE : CopyProtection.NORMAL;
+		d.copyProtection = lock[0] != null ? CopyProtection.UUID_LOCK : def.cloneable != null ? CopyProtection.CLONEABLE : CopyProtection.NORMAL;
+		d.uuid = lock[0];
+		d.icon = def.cloneable != null ? def.cloneable.icon : null;
+		if(d.icon == null && mf.getIcon() != null && mf.getIcon().getWidth() > 0) {
+			try {
+				mf.getIcon().doReadImage();
+				d.icon = mf.getIcon().getImage();
+			} catch (Throwable e) {
+				DomGlobal.console.warn("CPM+ .cpmmodel: the model icon could not be read", e);
+			}
+		}
 		editor.description = d;
-		// ponytail: the model icon and item tags are not carried (rare; set them again in Ajustes do modelo)
+		pendingIcon = d.icon;
+		pendingLock = lock[0];
+		// the model ID (shared animation profiles) and the skin layers the animations use (anim_enc)
+		AnimationRegistry reg = def.getAnimations();
+		if(reg.getProfileId() != null && !reg.getProfileId().isEmpty())editor.modelId = reg.getProfileId();
+		int blank = reg.getBlankGesture(), reset = reg.getPoseResetId(), val = reset & ~blank;
+		if((blank | reset) != 0) {
+			AnimationEncodingData enc = new AnimationEncodingData();
+			for(PlayerSkinLayer l : PlayerSkinLayer.VALUES) {
+				if((val & (1 << l.ordinal())) != 0)enc.freeLayers.add(l);
+				enc.defaultLayerValue.put(l, (blank & (1 << l.ordinal())) != 0);
+			}
+			editor.animEnc = enc;
+		}
+		// ponytail: item tags are not carried (rare; set them again in Ajustes do modelo)
+		return def;
+	}
+
+	/**
+	 * CPM+ test hook 'cpmmodel.sample': every animation of a .cpmmodel played by CPM's own engine (the game's code), 9
+	 * samples each, copy transforms applied; per sample the parts whose pose differs from rest:
+	 * key (root#n/child index path) -> [pos xyz, rot xyz (degrees), scale xyz, visible, rgb]. JSON text.
+	 */
+	public static String sampleB64(String b64) throws IOException {
+		return sample(Base64.getDecoder().decode(b64));
+	}
+
+	public static String sample(byte[] file) throws IOException {
+		Editor editor = new Editor();
+		editor.setUI(new BBUI());
+		editor.reinit();
+		ModelDefinition def = load(editor, file, new HashMap<>());
+		Map<RenderedCube, String> keys = new HashMap<>();
+		List<VanillaModelPart> types = new ArrayList<>(Arrays.asList(PlayerModelParts.VALUES));
+		types.addAll(Arrays.asList(RootModelType.VALUES));
+		for(VanillaModelPart t : types) {
+			if(t == PlayerModelParts.CUSTOM_PART || !def.hasRoot(t))continue;
+			int[] n = {0};
+			def.getModelElementFor(t).forEach(r -> {
+				String k = t.getName() + "#" + n[0]++;
+				keys.put(r, k);
+				keyTree(r.children, k, keys);
+			});
+		}
+		AnimationRegistry reg = def.getAnimations();
+		AnimationState st = new AnimationState();
+		AnimationMode mode = AnimationMode.PLAYER;
+		def.resetAnimationPos();
+		Map<RenderedCube, String> rest = new HashMap<>();
+		keys.keySet().forEach(c -> rest.put(c, pose(c)));
+		StringBuilder sb = new StringBuilder("{\"unreached\":").append(unreached.size()).append(",\"unreachedIds\":\"").append(unreached).append("\",\"unmapped\":\"");
+		for(int id : new java.util.TreeSet<>(unmapped)) {
+			RenderedCube rc = def.getElementById(id);
+			RenderedCube par = rc != null ? rc.getParent() : null;
+			sb.append(id).append(rc == null ? "(sem cubo)" : "(pai " + (par != null ? par.getId() + (lastMade.containsKey(par) ? " no editor" : " FORA") : "nenhum") + ", filhos do pai " + (par != null && par.children != null && par.children.contains(rc) ? "contem" : "NAO contem") + ") ");
+		}
+		sb.append("\",\"rest\":{");
+		boolean firstR = true;
+		for(Map.Entry<RenderedCube, String> e : keys.entrySet()) {
+			if(!firstR)sb.append(',');
+			firstR = false;
+			sb.append('"').append(e.getValue()).append("\":").append(rest.get(e.getKey()));
+		}
+		sb.append("},\"triggers\":[");
+		boolean firstT = true;
+		for(AnimationTrigger tr : reg.getAnimations()) {
+			if(!firstT)sb.append(',');
+			firstT = false;
+			String kind = tr instanceof AnimationTrigger.GestureTrigger ? "gesture" : tr instanceof AnimationTrigger.LayerTrigger ? "layer" : tr instanceof AnimationTrigger.ValueTrigger ? "value" : "pose";
+			List<String> poses = new ArrayList<>();
+			for(IPose p : tr.onPoses)poses.add(p instanceof VanillaPose ? ((VanillaPose) p).name() : p instanceof CustomPose ? "c:" + ((CustomPose) p).getName() : String.valueOf(p));
+			java.util.Collections.sort(poses);
+			sb.append("{\"kind\":\"").append(kind).append("\",\"poses\":\"").append(String.join(",", poses).replace("\"", "'")).append("\",\"loop\":").append(tr.looping).append(",\"finish\":").append(tr.mustFinish).append(",\"anims\":[");
+			boolean firstA = true;
+			for(IAnimation a : tr.animations) {
+				if(!firstA)sb.append(',');
+				firstA = false;
+				int dur = a.getDuration(mode);
+				sb.append("{\"dur\":").append(dur).append(",\"prio\":").append(a.getPriority(mode)).append(",\"s\":[");
+				for(int k = 0;k <= 8;k++) {
+					if(k > 0)sb.append(',');
+					def.resetAnimationPos();
+					a.prepare(mode);
+					a.animate(st, dur <= 0 ? 0 : (long) dur * k / 8, def, mode);
+					reg.applyCopy();
+					sb.append('{');
+					boolean firstC = true;
+					for(Map.Entry<RenderedCube, String> e : keys.entrySet()) {
+						String p = pose(e.getKey());
+						if(p.equals(rest.get(e.getKey())))continue;
+						if(!firstC)sb.append(',');
+						firstC = false;
+						sb.append('"').append(e.getValue()).append("\":").append(p);
+					}
+					sb.append('}');
+				}
+				sb.append("]}");
+			}
+			sb.append("]}");
+		}
+		def.resetAnimationPos();
+		return sb.append("]}").toString();
+	}
+
+	private static void keyTree(List<RenderedCube> list, String parent, Map<RenderedCube, String> keys) {
+		if(list == null)return;
+		for(int i = 0;i < list.size();i++) {
+			String k = parent + "/" + i;
+			keys.put(list.get(i), k);
+			keyTree(list.get(i).children, k, keys);
+		}
+	}
+
+	private static String pose(RenderedCube c) {
+		Vec3f p = c.getTransformPosition(), s = c.getRenderScale();
+		Vec3f r = c.getTransformRotation().asVec3f(true);
+		return "[" + q(p.x) + "," + q(p.y) + "," + q(p.z) + "," + q(r.x) + "," + q(r.y) + "," + q(r.z) + "," + q(s.x) + "," + q(s.y) + "," + q(s.z) + "," + (c.isVisible() ? 1 : 0) + "," + (c.getRGB() & 0xffffff) + "]";
+	}
+
+	private static String q(float v) {
+		return String.valueOf(Math.round(v * 1000) / 1000.0);
+	}
+
+	/** part ids animations of the last file use that have no editor element (debug of the sampler hook) */
+	static final List<Integer> unmapped = new ArrayList<>();
+	private static Map<Object, ModelElement> lastMade;
+
+	/** the parts of the last loaded file the viewer could not place (ids); empty when all are in the editor */
+	static final List<Integer> unreached = new ArrayList<>();
+	/** icon and account lock of the file being opened, stored in the project after the import (see open) */
+	private static Image pendingIcon;
+	private static UUID pendingLock;
+
+	/** after the import: the icon (desc_icon.png, kept byte for byte by the export) and the account lock of the file */
+	private static void storePending() {
+		ProjectData pd = Project.getData();
+		try {
+			if(pendingIcon != null) {
+				java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+				pendingIcon.storeTo(bo);
+				pd.rawFiles.put("desc_icon.png", Base64.getEncoder().encodeToString(bo.toByteArray()));
+			}
+			if(pendingLock != null)CopyProtState.setLock(pd, OfflineUuid.normalize(pendingLock.toString()), CopyProtState.KIND_MANUAL, null);
+		} catch (Throwable e) {
+			DomGlobal.console.warn("CPM+ .cpmmodel: icon / account lock not stored", e);
+		}
+		pendingIcon = null;
+		pendingLock = null;
 	}
 
 	private static void addCubes(Editor editor, ModelElement parent, List<RenderedCube> list, int[] n, Map<Object, ModelElement> made) {
@@ -348,9 +538,20 @@ public final class CpmModelView {
 			if(Project.geometry_name != null && !Project.geometry_name.isEmpty())Project.name = Project.geometry_name;
 			PlusDialogs.toast(I18n.get("cpmplus.w1io.viewer.editable"), "edit", 10000, null);
 		};
-		if(CopyProtState.of(Project.getData()) == CopyProtection.CLONEABLE)run.run();
+		// CLONEABLE: the author allowed copies; UUID_LOCK: it only opened because it is locked to this account (yours)
+		CopyProtection cp = CopyProtState.of(Project.getData());
+		if(cp == CopyProtection.CLONEABLE || cp == CopyProtection.UUID_LOCK)run.run();
 		else PlusDialogs.confirm("cpmplus.w1io.viewer.editAsk", run);
 	}
+
+	/** the project's file paths point at nothing: Ctrl+S asks where to save the .cpmproject */
+	static native void forgetFilePaths()/*-{
+		var p = $wnd.Project;
+		if (!p) return;
+		p.export_path = '';
+		p.save_path = '';
+		p.export_codec = '';
+	}-*/;
 
 	private static native void unlock()/*-{
 		$wnd.Outliner.elements.forEach(function(e) { e.locked = false; });

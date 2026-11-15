@@ -101,6 +101,7 @@ public class CPMCodec {
 		cm.setMethod("openembed", EmbeddedEditorHandler::open);
 		cm.setMethod("open", ProjectConvert::open);
 		cm.setMethod("openmodel", ProjectConvert::openModel);// CPM+
+		cm.setMethod("editmodel", ProjectConvert::editModel);// CPM+ (beta40.2)
 		cm.data.set("platform", WebMC.platform);
 		ctr.format_page.component = cm;
 
