@@ -156,6 +156,7 @@ public class BBActions {
 				a.name = I18n.get("button.cpm.tools.add_skin_layer2");
 				a.icon = "fa-shirt";
 				a.click = e -> add2ndLayer();
+				a.condition = CPMCodec.formatCPM();// CPM+ : needs an open CPM project (threw on the start screen)
 				Action act = new Action(ID + "add_2nd_layer", a);
 				PluginStart.cleanup.add(act::delete);
 				parts.add(act);
@@ -165,6 +166,7 @@ public class BBActions {
 				a.name = I18n.get("button.cpm.root_group." + c.name().toLowerCase(Locale.ROOT));
 				a.icon = BBGroups.getGroup(c).icon;
 				a.click = e -> addRoot(c);
+				a.condition = CPMCodec.formatCPM();// CPM+ : needs an open CPM project (threw on the start screen)
 				Action act = new Action(ID + "add_" + c.name().toLowerCase(Locale.ROOT), a);
 				PluginStart.cleanup.add(act::delete);
 				parts.add(act);
@@ -174,6 +176,7 @@ public class BBActions {
 				a.name = I18n.get("button.cpm.root_group.itemHoldPos");
 				a.icon = "back_hand";
 				a.click = e -> addSlots(ItemSlot.SLOTS);
+				a.condition = CPMCodec.formatCPM();// CPM+ : needs an open CPM project (threw on the start screen)
 				Action act = new Action(ID + "add_items", a);
 				PluginStart.cleanup.add(act::delete);
 				parts.add(act);
@@ -183,6 +186,7 @@ public class BBActions {
 				a.name = I18n.get("button.cpm.root_group.parrots");
 				a.icon = "fa-dove";
 				a.click = e -> addSlots(ItemSlot.PARROTS);
+				a.condition = CPMCodec.formatCPM();// CPM+ : needs an open CPM project (threw on the start screen)
 				Action act = new Action(ID + "add_parrots", a);
 				PluginStart.cleanup.add(act::delete);
 				parts.add(act);

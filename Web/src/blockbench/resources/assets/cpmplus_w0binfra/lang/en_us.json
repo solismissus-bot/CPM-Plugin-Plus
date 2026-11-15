@@ -18,6 +18,7 @@
   "cpmplus.w0binfra.tool.about.desc": "Version, list of fixes and the link to report CPM problems",
   "cpmplus.w0binfra.error.actionFailed": "CPM+: \"%s\" failed",
   "cpmplus.w0binfra.error.featuresFailed": "CPM+: %s tool(s) did not load and are not available right now. Close and reopen Blockbench; if it keeps happening, install CPM+ again.",
+  "cpmplus.w0binfra.error.noProject": "No project open: open or create a CPM project and try again.",
   "cpmplus.w0binfra.btn.ok": "OK",
   "cpmplus.w0binfra.btn.cancel": "Cancel",
   "cpmplus.w0binfra.btn.confirm": "Confirm",

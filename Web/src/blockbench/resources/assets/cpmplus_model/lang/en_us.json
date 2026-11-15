@@ -317,6 +317,7 @@
   "cpmplus.model.hd.already": "The texture already has the highest resolution (%1×).",
   "cpmplus.model.hd.step": "HD texture",
   "cpmplus.model.tex.tooBig": "The texture would be %1×%2 pixels. CPM loads no texture bigger than %3 px (and Blockbench would lose the picture), so nothing was changed. Use less HD or less space.",
+  "cpmplus.model.tex.rescued": "Texture \"%1\" failed to load (the file is gone or another program was using it). CPM+ kept the picture Blockbench had: save the project so it is not lost.",
   "cpmplus.model.lib.p.horns_devil": "Devil horns",
   "cpmplus.model.lib.p.horns_oni": "Oni horn",
   "cpmplus.model.lib.p.horns_unicorn": "Unicorn horn",

@@ -621,8 +621,40 @@
     return hdlg;
   }
 
+  // =================================================================== a texture that fails to load keeps its picture
+  // Blockbench shows its 'file not found' texture (assets/missing.png, 16 x 16) for ANY picture that fails to load: a PNG
+  // linked to a file and reloaded while another program writes it (OneDrive, an image editor, a skin exported over the same
+  // file), a file that moved... In a CPM project the picture is still in the texture's canvas: it comes back from there
+  // and the user is told once. A texture that never loaded (size 0) or a canvas the browser can't encode (too big) still
+  // gets Blockbench's own missing texture.
+  var rescueOrig = null, rescueFn = null, rescued = new WeakMap();
+  function hookRescue() {
+    var P = G.Texture && G.Texture.prototype;
+    if (!P || rescueOrig || typeof P.loadEmpty !== 'function') return;
+    rescueOrig = P.loadEmpty;
+    P.loadEmpty = rescueFn = function (error_id) {
+      try {
+        var cv = this.canvas, now = Date.now();
+        if (!error_id && G.Format && G.Format.id === 'cpm' && cv && this.width > 0 && cv.width === this.width && cv.height === this.height && !(rescued.get(this) > now - 3000)) {
+          var url = cv.toDataURL('image/png');
+          if (url && url.length > 64) {
+            rescued.set(this, now);
+            this.error = 0; this.show_icon = true;
+            this.img.src = url;
+            try { G.Blockbench.showQuickMessage(T('tex.rescued', this.name), 4000); } catch (e) { }
+            L.warn('texture ' + this.name + ' failed to load (' + String(this.source || '').slice(0, 80) + '): kept the picture it had');
+            return this;
+          }
+        }
+      } catch (e) { L.warn('texture rescue', e); }
+      return rescueOrig.apply(this, arguments);
+    };
+    L.onUninstall(function () { if (G.Texture && G.Texture.prototype.loadEmpty === rescueFn) G.Texture.prototype.loadEmpty = rescueOrig; rescueOrig = rescueFn = null; });
+  }
+
   // =================================================================== registration
   api.install = function () {
+    try { hookRescue(); } catch (e) { L.warn('texture rescue hook', e); }
     try {
       G.Blockbench.on('undo', onUndo); G.Blockbench.on('redo', onRedo);
       L.onUninstall(function () { G.Blockbench.removeListener('undo', onUndo); G.Blockbench.removeListener('redo', onRedo); pixelSteps.clear(); sizeSteps.clear(); pdSteps.clear(); });

@@ -244,6 +244,8 @@ public class BlockbenchExport {
 	@SuppressWarnings("unchecked")
 	public Promise<Void> doExport() {
 		log("Exporting");
+		// CPM+ : no project open (closed while the export waited, or clicked on the start screen): nothing to read
+		if(!Global.isProjectOpen())return Promise.reject(new PopupDialogs.UserException(I18n.get("cpmplus.w0binfra.error.noProject")));
 		all = Global.getAllGroups();
 
 		// CPM+ : skin type of the project (was the web client's default, slim models exported as default)
