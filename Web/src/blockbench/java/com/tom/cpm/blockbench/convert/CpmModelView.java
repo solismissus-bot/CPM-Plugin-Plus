@@ -21,6 +21,7 @@ import com.tom.cpl.util.Image;
 import com.tom.cpm.blockbench.BBUI;
 import com.tom.cpm.blockbench.PlusMenus.Cond;
 import com.tom.cpm.blockbench.proxy.Project;
+import com.tom.cpm.blockbench.tools.settings.CopyProtState;
 import com.tom.cpm.blockbench.util.NativeFs;
 import com.tom.cpm.blockbench.util.PlusDialogs;
 import com.tom.cpm.blockbench.util.PopupDialogs;
@@ -35,17 +36,22 @@ import com.tom.cpm.shared.editor.Generators;
 import com.tom.cpm.shared.editor.elements.ElementType;
 import com.tom.cpm.shared.editor.elements.ModelElement;
 import com.tom.cpm.shared.editor.elements.RootGroups;
+import com.tom.cpm.shared.editor.util.ModelDescription;
+import com.tom.cpm.shared.editor.util.ModelDescription.CopyProtection;
+import com.tom.cpm.shared.effects.EffectCopyTransform;
 import com.tom.cpm.shared.io.IOHelper;
 import com.tom.cpm.shared.io.ModelFile;
 import com.tom.cpm.shared.model.Cube;
 import com.tom.cpm.shared.model.PlayerModelParts;
 import com.tom.cpm.shared.model.RenderedCube;
 import com.tom.cpm.shared.model.RootModelType;
+import com.tom.cpm.shared.model.ScaleData;
 import com.tom.cpm.shared.model.SkinType;
 import com.tom.cpm.shared.model.TextureSheetType;
 import com.tom.cpm.shared.model.render.ItemRenderer;
 import com.tom.cpm.shared.model.render.PerFaceUV;
 import com.tom.cpm.shared.model.render.VanillaModelPart;
+import com.tom.cpm.shared.parts.ModelPartAnimatedTexture;
 import com.tom.cpm.shared.parts.ModelPartAnimation;
 import com.tom.cpm.shared.parts.ModelPartType;
 import com.tom.cpm.shared.parts.anim.ModelPartAnimationNew;
@@ -59,7 +65,8 @@ import elemental2.promise.Promise;
 import jsinterop.base.Js;
 
 /**
- * CPM+ : a .cpmmodel (the file the game uses) opened in Blockbench to look at it, never to edit it.
+ * CPM+ : a .cpmmodel (the file the game uses) opened in Blockbench to look at it; {@link #makeEditable()} turns it into
+ * a normal, editable CPM project (beta40).
  * <p>
  * The file is read the way the game reads it (ModelDefinitionLoader + resolveAll; the overflow comes from the file
  * itself; a gist link the file doesn't carry, like a skin uploaded on its own, is downloaded like the game does),
@@ -67,8 +74,8 @@ import jsinterop.base.Js;
  * finish) are rebuilt from the compiled data (both CPM formats) and imported as Blockbench animations. A .cpmmodel
  * keeps no part names: cubes are called "cubo N".
  * <p>
- * View only: every group and cube is locked, any edit is undone at once (showing/hiding parts is allowed) and the
- * project can't become a .cpmproject (ProjectConvert.convertToCPM). The mark lives in the project's cpm_data, so a
+ * View only until converted: every group and cube is locked, any edit is undone at once (showing/hiding parts is allowed)
+ * and the project can't become a .cpmproject (ProjectConvert.convertToCPM). The mark lives in the project's cpm_data, so a
  * .bbmodel saved from it stays view-only.
  */
 public final class CpmModelView {
@@ -139,7 +146,7 @@ public final class CpmModelView {
 
 	/** fills a fresh editor (reinit done) with the model of a .cpmmodel file; got: links downloaded before */
 	static void load(Editor editor, byte[] file, Map<Link, byte[]> got) throws IOException {
-		ModelFile.load(new ByteArrayInputStream(file));// header, fields and checksum, like the game
+		ModelFile mf = ModelFile.load(new ByteArrayInputStream(file));// header, fields and checksum, like the game
 		// the same layout again for what ModelFile keeps private: model data, overflow and its link
 		ByteArrayInputStream in = new ByteArrayInputStream(file);
 		in.read();
@@ -162,9 +169,14 @@ public final class CpmModelView {
 		// the animation parts read from the file (both formats), for the editor animations at the end
 		List<ModelPartAnimation> oldAnims = new ArrayList<>();
 		List<ModelPartAnimationNew> newAnims = new ArrayList<>();
+		// and what the game keeps only in its own objects: copy transforms and animated textures
+		List<EffectCopyTransform> copies = new ArrayList<>();
+		List<ModelPartAnimatedTexture> animTex = new ArrayList<>();
 		ModelDefinition def;
 		ModelPartAnimation.readHook = oldAnims::add;
 		ModelPartAnimationNew.readHook = newAnims::add;
+		EffectCopyTransform.readHook = copies::add;
+		ModelPartAnimatedTexture.readHook = animTex::add;
 		try {
 			// the user's own player: no size limits (PlayerSpecificConfigKey skips the checks for the client player)
 			def = loader.loadModel(data, MinecraftClientAccess.get().getClientPlayer());
@@ -174,6 +186,8 @@ public final class CpmModelView {
 		} finally {
 			ModelPartAnimation.readHook = null;
 			ModelPartAnimationNew.readHook = null;
+			EffectCopyTransform.readHook = null;
+			ModelPartAnimatedTexture.readHook = null;
 		}
 
 		editor.skinType = skinType(data);
@@ -228,6 +242,31 @@ public final class CpmModelView {
 		IntFunction<ModelElement> byId = id -> made.get(def.getElementById(id));
 		oldAnims.forEach(p -> p.toEditor(editor, byId));
 		newAnims.forEach(p -> CpmModelAnims.toEditor(editor, p.getState(), byId));
+
+		// CPM+ (beta40): the model settings, so a converted model exports the same as the file
+		copies.forEach(c -> c.toEditor(byId));
+		animTex.forEach(a -> a.toEditor(editor));
+		editor.hideHeadIfSkull = def.hideHeadIfSkull;
+		editor.removeArmorOffset = def.removeArmorOffset;
+		editor.removeBedOffset = def.removeBedOffset;
+		editor.enableInvisGlow = def.enableInvisGlow;
+		if(def.fpLeftHand != null)editor.leftHandPos = def.fpLeftHand;
+		if(def.fpRightHand != null)editor.rightHandPos = def.fpRightHand;
+		ScaleData sd = def.getScale();
+		if(sd != null) {
+			editor.scalingElem.enabled = true;
+			editor.scalingElem.scaling.putAll(sd.getScaling());
+			editor.scalingElem.pos = new Vec3f(sd.getRPos());
+			editor.scalingElem.rotation = sd.getRRotation().asVec3f(false);// the exporter writes it back as it is (radians flag off)
+			editor.scalingElem.scale = new Vec3f(sd.getRScale());
+		}
+		// name, description and who may copy it: the file's own (the author's 'Clonar' choice is kept)
+		ModelDescription d = new ModelDescription();
+		d.name = def.cloneable != null && def.cloneable.name != null ? def.cloneable.name : mf.getName();
+		d.desc = def.cloneable != null && def.cloneable.desc != null ? def.cloneable.desc : mf.getDesc();
+		d.copyProtection = def.cloneable != null ? CopyProtection.CLONEABLE : CopyProtection.NORMAL;
+		editor.description = d;
+		// ponytail: the model icon and item tags are not carried (rare; set them again in Ajustes do modelo)
 	}
 
 	private static void addCubes(Editor editor, ModelElement parent, List<RenderedCube> list, int[] n, Map<Object, ModelElement> made) {
@@ -292,6 +331,33 @@ public final class CpmModelView {
 			return false;
 		}
 	}
+
+	/**
+	 * CPM+ (beta40) CPM+ &gt; Converter em projeto editável: the open .cpmmodel becomes a normal CPM project (the
+	 * view-only mark goes, every part is unlocked), so it can be edited and exported as .cpmproject. A model whose
+	 * author did not turn on CPM's 'Clonar' asks first (only for your own models or with the author's permission).
+	 */
+	public static void makeEditable() {
+		if(!isViewOnly()) {
+			PlusDialogs.quick(I18n.get("cpmplus.w1io.viewer.notView"), 2500);
+			return;
+		}
+		Runnable run = () -> {
+			Project.getData().removeExtra(KEY).flush();
+			unlock();
+			if(Project.geometry_name != null && !Project.geometry_name.isEmpty())Project.name = Project.geometry_name;
+			PlusDialogs.toast(I18n.get("cpmplus.w1io.viewer.editable"), "edit", 10000, null);
+		};
+		if(CopyProtState.of(Project.getData()) == CopyProtection.CLONEABLE)run.run();
+		else PlusDialogs.confirm("cpmplus.w1io.viewer.editAsk", run);
+	}
+
+	private static native void unlock()/*-{
+		$wnd.Outliner.elements.forEach(function(e) { e.locked = false; });
+		$wnd.Group.all.forEach(function(g) { g.locked = false; });
+		if (typeof $wnd.updateSelection === 'function') $wnd.updateSelection();
+		$wnd.Project.saved = false;
+	}-*/;
 
 	/** finished_edit: in a view-only project the edit is undone at once and dropped from the history */
 	public static void onEdit(Object ev) {

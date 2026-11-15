@@ -21,6 +21,8 @@ public final class W1ImportInstall {
 
 	public static void install() {
 		PlusMenus.add(PlusMenus.TOP, PlusMenus.action("cpmplus_w1io_viewmodel", "cpmplus.w1io.viewer.open", "visibility", Cond.ALWAYS, ProjectConvert::openModel));
+		// CPM+ (beta40): only shown while a .cpmmodel is open view-only
+		PlusMenus.add(PlusMenus.TOP, PlusMenus.action("cpmplus_w1io_viewer_edit", "cpmplus.w1io.viewer.edit", "edit", Cond.CPM_ONLY, CpmModelView::isViewOnly, CpmModelView::makeEditable));
 		PluginStart.addEventListener("finished_edit", CpmModelView::onEdit);
 	}
 

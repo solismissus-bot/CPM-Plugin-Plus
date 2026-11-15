@@ -334,6 +334,8 @@
   function apply(p) {
     if (!p || !p.skin || !p.fits) return null;
     var skin = p.skin, gone = p.used.concat(p.unused), before = snapshot(skin), after = null;
+    var fz = (p.m > 1 ? p.m : 1) * (p.grow ? 1 << p.grow : 1);
+    MT().checkSize(skin.width * fz, skin.height * fz);
     // a grown skin: the body the game draws itself becomes cubes first (model_texture.ownBody), with the size it has now
     var a0 = MT().animSnapshot();
     var own = p.grow ? MT().vanillaBody(skin) : [], body = own.filter(function (c) { return p.cubes.indexOf(c) < 0; }), shells = [];

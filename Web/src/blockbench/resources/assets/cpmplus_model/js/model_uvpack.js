@@ -499,7 +499,9 @@
   /** the plan on the model: one undo entry (cubes, texture); null when there is nothing to do */
   function apply(p) {
     if (!p || p.why || !p.fits || p.nothing) return null;
-    var A = p.A, skin = A.skin, f = 1 << p.grow, before = snapshot(skin);
+    var A = p.A, skin = A.skin, f = 1 << p.grow;
+    X().checkSize(skin.width * f, skin.height * f);
+    var before = snapshot(skin);
     // every surface as a canvas of the whole texture (a layer keeps place [0, 0] and scale 1 afterwards)
     var after = { w: Math.round(skin.width * f), h: Math.round(skin.height * f), uvw: A.uw * f, uvh: A.uh * f, s: surfaces(skin).map(function (s) { return { c: compose(p, whole(skin, s)), off: s.layer ? [0, 0] : null, sc: s.layer ? [1, 1] : null }; }) };
     // a grown skin: the body the game draws itself becomes cubes first (model_texture.ownBody), with the size it has now

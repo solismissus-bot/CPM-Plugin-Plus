@@ -316,6 +316,7 @@
   "cpmplus.model.hd.done": "Textura em HD: %1×%2 pixels",
   "cpmplus.model.hd.already": "A textura já tem a resolução máxima (%1×).",
   "cpmplus.model.hd.step": "Textura em HD",
+  "cpmplus.model.tex.tooBig": "A textura ficaria com %1×%2 pixels. O CPM não carrega textura maior que %3 px (e o Blockbench perderia a imagem), então nada foi mudado. Use menos HD ou menos espaço.",
   "cpmplus.model.lib.p.horns_devil": "Chifrinhos de diabo",
   "cpmplus.model.lib.p.horns_oni": "Chifre de oni",
   "cpmplus.model.lib.p.horns_unicorn": "Chifre de unicórnio",

@@ -464,6 +464,10 @@
     if (snap.uvw) { tex.uv_width = snap.uvw; tex.uv_height = snap.uvh; }
     refreshTexture(tex);
   }
+  // CPM loads no texture past 8192 px (the top of its maxTex setting), and a canvas past the browser's limit becomes
+  // Blockbench's 'file not found' texture (16 x 16, the pixels lost): every tool that makes the picture bigger checks first
+  var MAX_PX = 8192;
+  function checkSize(w, h) { if (!(w <= MAX_PX && h <= MAX_PX)) throw new Error(T('tex.tooBig', Math.round(w), Math.round(h), MAX_PX)); }
   /** how many texture pixels one UV unit is (the smaller of the two directions) */
   function density(tex) { var I = uvInfo(tex); return Math.min(I.sx, I.sy); }
   /**
@@ -475,7 +479,9 @@
     if (!tex) throw new Error(T('texmap.none'));
     var f = k / density(tex);
     if (!(f > 1.0001)) return false;
-    var W = Math.round(tex.width * f), H = Math.round(tex.height * f), before = snapshot(tex), a0 = animSnapshot();
+    var W = Math.round(tex.width * f), H = Math.round(tex.height * f);
+    checkSize(W, H);
+    var before = snapshot(tex), a0 = animSnapshot();
     G.Undo.initEdit({ textures: [tex], bitmap: true });
     scaleAnimTex(tex, f);
     var run = function () {
@@ -504,6 +510,7 @@
     tex = tex || mainTexture();
     if (!tex) throw new Error(T('texmap.none'));
     k = k || 2;
+    checkSize(uvInfo(tex).w * k, uvInfo(tex).h * k);
     var I = uvInfo(tex), before = snapshot(tex), body = vanillaBody(tex), shells = [];
     function aspects(els) { return Object.assign({ textures: [tex], bitmap: true }, body.length ? { elements: els, outliner: true } : {}); }
     G.Undo.initEdit(aspects(body.slice()));
@@ -637,7 +644,7 @@
   api.textureOf = textureOf; api.mainTexture = mainTexture; api.boxRects = boxRects; api.pixelsOf = pixelsOf; api.canvasOf = canvasOf; api.isVanillaPart = isVanillaPart;
   api.duplicateWithTexture = function (nodes) { return duplicateWithTexture(nodes); };
   api.mapStats = mapStats; api.openMap = openMap;
-  api.makeHD = makeHD; api.density = density; api.openHD = openHD; api.growUV = growUV;
+  api.makeHD = makeHD; api.checkSize = checkSize; api.density = density; api.openHD = openHD; api.growUV = growUV;
   api.scaleAnimTex = scaleAnimTex; api.animSnapshot = animSnapshot; api.applyAnimSnapshot = applyAnimSnapshot; api.bindAnimTex = bindAnimTex; api.layered = layered;
   api.layoutScale = layoutScale; api.unitScale = unitScale; api.vanillaBody = vanillaBody; api.ownBody = ownBody; api.boxFaces = boxFaces; api.selectedTexture = selectedTexture;
   return api;

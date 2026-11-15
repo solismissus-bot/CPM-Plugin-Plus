@@ -1042,6 +1042,7 @@
    * and the caller's undo edit must have started with X().vanillaBody(tex) in its elements.
    */
   function growHere(tex, k, made) {
+    X().checkSize(X().uvInfo(tex).w * k, X().uvInfo(tex).h * k);// before anything changes (the caller undoes what it did)
     var shells = X().ownBody(tex);
     if (made) shells.forEach(function (c) { made.push(c); });
     var I = X().uvInfo(tex);
@@ -1056,6 +1057,7 @@
   /** k texture pixels per UV unit (every pixel becomes a block, nearest; no undo step of its own) */
   function hdHere(tex, k) {
     var f = k / X().density(tex); if (!(f > 1.0001)) return;
+    X().checkSize(tex.width * f, tex.height * f);
     // CPM animated-texture areas are pixels: they grow with the picture (the caller binds cpm_data to its undo step)
     X().scaleAnimTex(tex, f);
     var W = Math.round(tex.width * f), H = Math.round(tex.height * f);

@@ -1,11 +1,14 @@
 package com.tom.cpm.shared.parts;
 
 import java.io.IOException;
+import java.util.function.Consumer;
 
 import com.tom.cpl.math.Vec2i;
 import com.tom.cpm.shared.animation.AnimatedTexture;
 import com.tom.cpm.shared.config.ConfigKeys;
 import com.tom.cpm.shared.definition.ModelDefinition;
+import com.tom.cpm.shared.editor.ETextures;
+import com.tom.cpm.shared.editor.Editor;
 import com.tom.cpm.shared.editor.anim.AnimatedTex;
 import com.tom.cpm.shared.io.IOHelper;
 import com.tom.cpm.shared.model.TextureSheetType;
@@ -17,6 +20,8 @@ public class ModelPartAnimatedTexture implements IModelPart, IResolvedModelPart 
 	private int frameTime;
 	private int frameCount;
 	private boolean anX, interpolate;
+	/** CPM+ (plugin build only): every animated texture read from a model file (the .cpmmodel viewer) */
+	public static Consumer<ModelPartAnimatedTexture> readHook;
 
 	public ModelPartAnimatedTexture(IOHelper in, ModelDefinition def) throws IOException {
 		sheet = in.readEnum(TextureSheetType.VALUES);
@@ -28,6 +33,22 @@ public class ModelPartAnimatedTexture implements IModelPart, IResolvedModelPart 
 		int flags = in.readByte();
 		anX = (flags & 1) != 0;
 		interpolate = (flags & 2) != 0;
+		if(readHook != null)readHook.accept(this);
+	}
+
+	/** CPM+ : adds this animated texture to the editor's sheet (when the editor has that sheet) */
+	public void toEditor(Editor e) {
+		ETextures et = e.textures.get(sheet);
+		if(et == null)return;
+		AnimatedTex t = new AnimatedTex(e, sheet);
+		t.uvStart = new Vec2i(uvStart);
+		t.uvSize = new Vec2i(uvSize);
+		t.animStart = new Vec2i(animStart);
+		t.frameCount = frameCount;
+		t.frameTime = frameTime;
+		t.anX = anX;
+		t.interpolate = interpolate;
+		et.animatedTexs.add(t);
 	}
 
 	public ModelPartAnimatedTexture(TextureSheetType sheet, AnimatedTex tex) {
