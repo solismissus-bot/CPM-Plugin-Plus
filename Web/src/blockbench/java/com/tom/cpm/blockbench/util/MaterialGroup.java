@@ -43,6 +43,9 @@ public class MaterialGroup {
 			mbmi.alphaTest = 0.5f;
 			mbmi.side = 2;
 			mbmi.transparent = true;
+			// CPM+ (beta40.3): glow only adds light, like the game's glow (colour writes only): with depth writes a glow
+			// plane hid everything drawn after it behind its dark pixels (a black box behind the model)
+			mbmi.depthWrite = false;
 			if (!colorOnly) mbmi.map = mapOf(baseMaterial);
 			MeshBasicMaterial m = new MeshBasicMaterial(mbmi);
 			m.materialGroup = this;
