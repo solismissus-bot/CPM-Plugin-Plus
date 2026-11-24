@@ -167,6 +167,19 @@
 
   // =================================================================== what is taken
   /**
+   * the vanilla player's areas on a CPM skin (UV rects), base + 2nd layer, that the game draws even when no cube uses
+   * them. An HD skin has the vanilla layout scaled up; a texture given more space (Mais espaço na textura) keeps the 64 x 64
+   * skin in its top left: the body's base parts tell which (no base part: scaled to the whole sheet)
+   */
+  function vanillaRects(tex, I) {
+    var out = [], k = layoutScale(tex); if (k === null) k = I.uvW / 64;
+    if (Math.abs(I.uvH / I.uvW - 1) < 1e-6 || Math.abs(I.uvH / I.uvW - 0.5) < 1e-6) VANILLA.forEach(function (b) {
+      if (b[1] * k >= I.uvH) return;
+      boxRects(b[0], b[1], b[2], b[3], b[4]).forEach(function (r) { out.push([r[0] * k, r[1] * k, r[2] * k, r[3] * k]); });
+    });
+    return out;
+  }
+  /**
    * occupancy grid (UV units, 1 = taken) of a texture: textured cube faces (+ counts: 2 = shared by two parts),
    * vanilla player areas (CPM skins), painted pixels. o.skip = cubes left out (the ones being moved).
    */
@@ -178,15 +191,7 @@
       for (var y = y1; y < y2; y++) for (var x = x1; x < x2; x++) { var i = y * W + x; occ[i] = 1; if (owner) owners[i] = Math.min(65535, owners[i] + 1); }
     }
     M.allCubes().forEach(function (c) { if (o.skip && o.skip.indexOf(c) >= 0) return; faceRects(c, tex).forEach(function (f) { mark(f.r, true); }); });
-    if (M.isCpm() && o.vanilla !== false) {
-      // an HD skin has the vanilla layout scaled up; a texture given more space (Mais espaço na textura) keeps the 64 x 64
-      // skin in its top left: the body's base parts tell which (no base part: scaled to the whole sheet)
-      var k = layoutScale(tex); if (k === null) k = I.uvW / 64;
-      if (Math.abs(I.uvH / I.uvW - 1) < 1e-6 || Math.abs(I.uvH / I.uvW - 0.5) < 1e-6) VANILLA.forEach(function (b) {
-        if (b[1] * k >= I.uvH) return;
-        boxRects(b[0], b[1], b[2], b[3], b[4]).forEach(function (r) { mark([r[0] * k, r[1] * k, r[2] * k, r[3] * k], false); });
-      });
-    }
+    if (M.isCpm() && o.vanilla !== false) vanillaRects(tex, I).forEach(function (r) { mark(r, false); });
     if (o.pixels !== false) {
       var data = pixelsOf(tex);
       if (data) {
@@ -444,7 +449,90 @@
     return cv ? [{ ctx: tex.ctx || cv.getContext('2d'), layer: null }] : [];
   }
   function snapshot(tex) {
-    return { w: tex.width, h: tex.height, uvw: tex.uv_width, uvh: tex.uv_height, s: surfaces(tex).map(function (s) { return { c: copyCanvas(s.ctx.canvas), off: s.layer && s.layer.offset ? s.layer.offset.slice() : null }; }) };
+    var sel = tex.selection;
+    return { w: tex.width, h: tex.height, uvw: tex.uv_width, uvh: tex.uv_height, s: surfaces(tex).map(function (s) { return { c: copyCanvas(s.ctx.canvas), off: s.layer && s.layer.offset ? s.layer.offset.slice() : null }; }),
+      sel: sel ? { w: sel.width, h: sel.height, override: sel.override, array: sel.array ? sel.array.slice() : null } : null };
+  }
+  /**
+   * the paint selection (Blockbench's texture.selection: one byte per texture pixel) on the new size, each new pixel
+   * taking the old one under its centre. Blockbench empties it on any size change (changeSize) and only puts it back on
+   * Ctrl+Z when the size matches: the selected area was lost. Done before Blockbench sees the new size, so its
+   * changeSize finds nothing to do.
+   */
+  function scaleSelection(tex, W, H, f) {
+    var s = tex.selection; if (!s || (s.width === W && s.height === H)) return;
+    if (s.override !== null || !s.array) { s.width = W; s.height = H; if (s.array) s.array = new Int8Array(W * H); return; }
+    var ow = s.width, oh = s.height, a = s.array, n = new Int8Array(W * H), xs = new Int32Array(W), x, y;
+    for (x = 0; x < W; x++) xs[x] = Math.min(ow - 1, Math.floor((x + 0.5) / f));
+    for (y = 0; y < H; y++) { var r = Math.min(oh - 1, Math.floor((y + 0.5) / f)) * ow, o = y * W; for (x = 0; x < W; x++) n[o + x] = a[r + xs[x]]; }
+    s.width = W; s.height = H; s.array = n;
+  }
+  function restoreSelection(tex, b) {
+    var s = tex.selection; if (!s || !b) return;
+    s.width = b.w; s.height = b.h; s.override = b.override; s.array = b.array ? b.array.slice() : s.array && new Int8Array(b.w * b.h);
+    try { if (G.UVEditor && typeof G.UVEditor.updateSelectionOutline === 'function') G.UVEditor.updateSelectionOutline(); } catch (e) { }
+  }
+  /**
+   * texture pixels the model shows (1 = a face of a cube on this texture, or a vanilla skin area of a CPM skin) on the
+   * texture as it is now: {m, w, h}
+   */
+  function usedMask(tex) {
+    var I = uvInfo(tex), w = tex.width, h = tex.height, m = new Uint8Array(w * h);
+    // every pixel a face shows any part of (a UV finer than the pixels puts face edges inside pixels)
+    function mark(r) {
+      var x1 = Math.max(0, Math.floor(r[0] * I.sx + 1e-6)), y1 = Math.max(0, Math.floor(r[1] * I.sy + 1e-6)), x2 = Math.min(w, Math.ceil(r[2] * I.sx - 1e-6)), y2 = Math.min(h, Math.ceil(r[3] * I.sy - 1e-6));
+      if (x2 > x1) for (var y = y1; y < y2; y++) m.fill(1, y * w + x1, y * w + x2);
+    }
+    M.allCubes().forEach(function (c) { faceRects(c, tex).forEach(function (f) { mark(f.r); }); });
+    if (M.isCpm()) vanillaRects(tex, I).forEach(mark);
+    return { m: m, w: w, h: h };
+  }
+  /**
+   * along one axis, for every new pixel: the old pixel under its centre (c) and the other old pixel it touches (a, -1 =
+   * none: f >= 1, so at most two), in the surface's own pixels; t / at = the same in texture pixels for the face mask (-1 =
+   * off the texture). nOff / oOff = the surface's offset on the texture, new / old.
+   */
+  function axis(n, nOff, oOff, len, texLen, f) {
+    var c = new Int32Array(n), a = new Int32Array(n), t = new Int32Array(n), at = new Int32Array(n);
+    for (var i = 0; i < n; i++) {
+      var T = i + nOff, k = Math.floor((T + 0.5) / f), lo = Math.floor(T / f), hi = Math.floor((T + 1) / f - 1e-7), o = lo !== k ? lo : hi;
+      c[i] = k - oOff >= 0 && k - oOff < len ? k - oOff : -1;
+      a[i] = o !== k && o - oOff >= 0 && o - oOff < len ? o - oOff : -1;
+      t[i] = k >= 0 && k < texLen ? k : -1;
+      at[i] = o !== k && o >= 0 && o < texLen ? o : -1;
+    }
+    return { c: c, a: a, t: t, at: at };
+  }
+  /**
+   * one surface f times bigger when f is not a whole number (Máximo: straight to 8192 px). Each new pixel takes the old
+   * pixel under its centre; a new pixel only partly on a face takes the face's pixel when the other old pixel it covers is
+   * free space (mk = usedMask) - with the centre alone a thin line of the free side (mostly transparent) showed along the
+   * faces' edges in game. Between two faces the bigger share wins (the borders of the UV stay where they are; at a
+   * fractional size a border can fall inside a new pixel, and then one of the two faces gets it).
+   */
+  function resample(s, f, mk) {
+    var cv = s.ctx.canvas, ow = cv.width, oh = cv.height, off = s.layer && s.layer.offset ? s.layer.offset : [0, 0];
+    var nw = Math.round(ow * f), nh = Math.round(oh * f), no = [Math.round(off[0] * f), Math.round(off[1] * f)];
+    if (!ow || !oh) return;
+    var src = new Uint32Array(s.ctx.getImageData(0, 0, ow, oh).data.buffer), out = new ImageData(nw, nh), dst = new Uint32Array(out.data.buffer);
+    var X = axis(nw, no[0], off[0], ow, mk.w, f), Y = axis(nh, no[1], off[1], oh, mk.h, f), m = mk.m, mw = mk.w;
+    for (var y = 0; y < nh; y++) {
+      var cy = Y.c[y], ay = Y.a[y], ty = Y.t[y], aty = Y.at[y], o = y * nw;
+      if (cy < 0) continue;
+      for (var x = 0; x < nw; x++) {
+        var cx = X.c[x]; if (cx < 0) continue;
+        var px = cy * ow + cx, tx = X.t[x];
+        if (tx >= 0 && ty >= 0 && !m[ty * mw + tx]) {
+          var ax = X.a[x], atx = X.at[x];
+          if (ax >= 0 && atx >= 0 && m[ty * mw + atx]) px = cy * ow + ax;
+          else if (ay >= 0 && aty >= 0 && m[aty * mw + tx]) px = ay * ow + cx;
+          else if (ax >= 0 && ay >= 0 && atx >= 0 && aty >= 0 && m[aty * mw + atx]) px = ay * ow + ax;
+        }
+        dst[o + x] = src[px];
+      }
+    }
+    cv.width = nw; cv.height = nh; s.ctx.putImageData(out, 0, 0);
+    if (s.layer && s.layer.offset) s.layer.offset = no;
   }
   function refreshTexture(tex) {
     try { if (typeof tex.updateChangesAfterEdit === 'function') tex.updateChangesAfterEdit(); } catch (e) { }
@@ -459,6 +547,7 @@
         if (s.layer && b.off) s.layer.offset = b.off.slice();
       });
       tex.width = snap.w; tex.height = snap.h;
+      restoreSelection(tex, snap.sel);
     };
     if (typeof tex.edit === 'function') tex.edit(run, { no_undo: true }); else run();
     if (snap.uvw) { tex.uv_width = snap.uvw; tex.uv_height = snap.uvh; }
@@ -477,21 +566,34 @@
   function makeHD(tex, k) {
     tex = tex || mainTexture();
     if (!tex) throw new Error(T('texmap.none'));
-    var f = k / density(tex);
+    return scaleBy(tex, k / density(tex));
+  }
+  /** the biggest picture CPM still loads, same shape: how many times the texture can grow (1 = it is there already) */
+  function maxFactor(tex) { return MAX_PX / Math.max(tex.width, tex.height); }
+  /**
+   * the texture's picture f times bigger, UV untouched (the model looks the same): every surface, the paint selection and
+   * the animated-texture areas. A whole f = each pixel becomes f x f; any other f (Máximo) goes through resample.
+   * -> true when it changed. One undo step.
+   */
+  function scaleBy(tex, f) {
     if (!(f > 1.0001)) return false;
     var W = Math.round(tex.width * f), H = Math.round(tex.height * f);
     checkSize(W, H);
+    // ponytail: animated-texture areas are rounded to whole pixels; at a fractional f a frame can be 1 px off its old share
+    var whole = Math.abs(f - Math.round(f)) < 1e-9, mk = whole ? null : usedMask(tex);
     var before = snapshot(tex), a0 = animSnapshot();
     G.Undo.initEdit({ textures: [tex], bitmap: true });
     scaleAnimTex(tex, f);
     var run = function () {
       surfaces(tex).forEach(function (s) {
+        if (!whole) { resample(s, f, mk); return; }
         var c = copyCanvas(s.ctx.canvas);
         s.ctx.canvas.width = Math.round(c.width * f); s.ctx.canvas.height = Math.round(c.height * f);
         s.ctx.imageSmoothingEnabled = false; s.ctx.drawImage(c, 0, 0, s.ctx.canvas.width, s.ctx.canvas.height);
         if (s.layer && s.layer.offset) s.layer.offset = [Math.round(s.layer.offset[0] * f), Math.round(s.layer.offset[1] * f)];
       });
       tex.width = W; tex.height = H; tex.keep_size = true;
+      scaleSelection(tex, W, H, f);
     };
     if (typeof tex.edit === 'function') tex.edit(run, { no_undo: true }); else run();
     G.Undo.finishEdit(T('hd.step'));
@@ -603,8 +705,11 @@
   function openHD() {
     var tex = selectedTexture();
     if (!tex) { G.Blockbench.showQuickMessage(T('texmap.none'), 2500); return null; }
-    var d = density(tex), I = uvInfo(tex), opts = {}, first = null;
+    var d = density(tex), I = uvInfo(tex), opts = {}, first = null, fm = maxFactor(tex);
     [2, 4, 8, 16].forEach(function (k) { if (k > d + 1e-6) { opts[String(k)] = T('hd.opt', k, Math.round(I.uvW * k), Math.round(I.uvH * k)); if (!first) first = String(k); } });
+    // straight to the biggest size CPM loads, for a texture already too big to double (6144 x 2 = 12288)
+    var mw = Math.round(tex.width * fm), mh = Math.round(tex.height * fm);
+    if (fm > 1.0001 && !Object.keys(opts).some(function (k) { return Math.round(I.uvW * Number(k)) === mw; })) { opts.max = T('hd.max', mw, mh); if (!first) first = 'max'; }
     if (!first) { G.Blockbench.showQuickMessage(T('hd.already', Math.round(d)), 2500); return null; }
     hdlg = new G.Dialog({
       id: 'cpmplus_model_hd', title: T('hd'), width: 480,
@@ -612,7 +717,7 @@
       form: { k: { label: T('hd.k'), type: 'select', options: opts, value: opts['8'] ? '8' : first } },
       onConfirm: function (r) {
         hdlg = null;
-        try { if (makeHD(tex, Number(r.k))) G.Blockbench.showQuickMessage(T('hd.done', Math.round(tex.width), Math.round(tex.height)), 2200); }
+        try { if (r.k === 'max' ? scaleBy(tex, fm) : makeHD(tex, Number(r.k))) G.Blockbench.showQuickMessage(T('hd.done', Math.round(tex.width), Math.round(tex.height)), 2200); }
         catch (e) { G.Blockbench.showMessageBox({ title: T('hd'), message: e.message || String(e) }); }
       },
       onCancel: function () { hdlg = null; }
@@ -676,7 +781,7 @@
   api.textureOf = textureOf; api.mainTexture = mainTexture; api.boxRects = boxRects; api.pixelsOf = pixelsOf; api.canvasOf = canvasOf; api.isVanillaPart = isVanillaPart;
   api.duplicateWithTexture = function (nodes) { return duplicateWithTexture(nodes); };
   api.mapStats = mapStats; api.openMap = openMap;
-  api.makeHD = makeHD; api.checkSize = checkSize; api.density = density; api.openHD = openHD; api.growUV = growUV;
+  api.makeHD = makeHD; api.scaleBy = scaleBy; api.maxFactor = maxFactor; api.resample = resample; api.checkSize = checkSize; api.density = density; api.openHD = openHD; api.growUV = growUV;
   api.scaleAnimTex = scaleAnimTex; api.animSnapshot = animSnapshot; api.applyAnimSnapshot = applyAnimSnapshot; api.bindAnimTex = bindAnimTex; api.layered = layered;
   api.layoutScale = layoutScale; api.unitScale = unitScale; api.vanillaBody = vanillaBody; api.ownBody = ownBody; api.boxFaces = boxFaces; api.selectedTexture = selectedTexture;
   return api;
