@@ -700,14 +700,37 @@
     var face = G.Painter && G.Painter.editing_area, x0 = s.off[0], y0 = s.off[1], x1 = s.off[0] + s.w - 1, y1 = s.off[1] + s.h - 1;
     if (face && typeof face === 'object') { x0 = Math.max(x0, Math.floor(face[0])); y0 = Math.max(y0, Math.floor(face[1])); x1 = Math.min(x1, Math.ceil(face[2]) - 1); y1 = Math.min(y1, Math.ceil(face[3]) - 1); }
     x0 = Math.max(x0, x - r); y0 = Math.max(y0, y - r); x1 = Math.min(x1, x + r); y1 = Math.min(y1, y + r);
-    var d = s.d, w = s.w, sr = 0, sg = 0, sb = 0, n = 0;
-    for (var yy = y0; yy <= y1; yy++) {
-      var i = ((yy - s.off[1]) * w + (x0 - s.off[0])) * 4;
-      for (var xx = x0; xx <= x1; xx++, i += 4) { if (d[i + 3] === 0) continue; sr += d[i]; sg += d[i + 1]; sb += d[i + 2]; n++; }
+    var out = null;
+    if (x1 >= x0 && y1 >= y0) {
+      // beta40.5: sums from a summed-area table around the brush (4 reads) - the loop over the (2r + 1)^2 pixels made
+      // a size 200 brush read 10 thousand pixels for each new pixel (86 ms per mouse move on a big texture). Sums of
+      // whole numbers: the same mean to the last bit.
+      var t = satFor(s, x0, y0, x1, y1), W1 = t.w + 1, a = (y0 - t.y0) * W1 + (x0 - t.x0), b = (y0 - t.y0) * W1 + (x1 + 1 - t.x0), c = (y1 + 1 - t.y0) * W1 + (x0 - t.x0), e = (y1 + 1 - t.y0) * W1 + (x1 + 1 - t.x0);
+      var n = t.N[e] - t.N[b] - t.N[c] + t.N[a];
+      if (n) out = [(t.R[e] - t.R[b] - t.R[c] + t.R[a]) / n, (t.G[e] - t.G[b] - t.G[c] + t.G[a]) / n, (t.B[e] - t.B[b] - t.B[c] + t.B[a]) / n];
     }
-    var out = n ? [sr / n, sg / n, sb / n] : null;
     s.mean.set(key, out);
     return out;
+  }
+  /**
+   * the summed-area table of the stroke-start pixels (r, g, b and how many are painted, transparent ones left out) over
+   * a window holding texture pixels x0..x1, y0..y1; rebuilt around them (256 px of margin) when they are not inside
+   */
+  function satFor(s, x0, y0, x1, y1) {
+    var t = s.sat;
+    if (t && x0 >= t.x0 && y0 >= t.y0 && x1 < t.x0 + t.w && y1 < t.y0 + t.h) return t;
+    var m = Math.max(256, x1 - x0, y1 - y0), sx0 = Math.max(s.off[0], x0 - m), sy0 = Math.max(s.off[1], y0 - m);
+    var sx1 = Math.min(s.off[0] + s.w - 1, x1 + m), sy1 = Math.min(s.off[1] + s.h - 1, y1 + m), w = sx1 - sx0 + 1, h = sy1 - sy0 + 1, W1 = w + 1;
+    var n = W1 * (h + 1), R = new Float64Array(n), Gs = new Float64Array(n), Bs = new Float64Array(n), N = new Float64Array(n), d = s.d;
+    for (var yy = 0; yy < h; yy++) {
+      var rr = 0, rg = 0, rb = 0, rn = 0, i = ((sy0 + yy - s.off[1]) * s.w + (sx0 - s.off[0])) * 4, o = (yy + 1) * W1, u = yy * W1;
+      for (var xx = 0; xx < w; xx++, i += 4) {
+        if (d[i + 3] !== 0) { rr += d[i]; rg += d[i + 1]; rb += d[i + 2]; rn++; }
+        R[o + xx + 1] = R[u + xx + 1] + rr; Gs[o + xx + 1] = Gs[u + xx + 1] + rg; Bs[o + xx + 1] = Bs[u + xx + 1] + rb; N[o + xx + 1] = N[u + xx + 1] + rn;
+      }
+    }
+    s.sat = { x0: sx0, y0: sy0, w: w, h: h, R: R, G: Gs, B: Bs, N: N };
+    return s.sat;
   }
   function strokeSnap(ctx) {
     var list = stroke.snaps || (stroke.snaps = []), off = (G.Painter && G.Painter.current && G.Painter.current.offset) || [0, 0], c = ctx.canvas;

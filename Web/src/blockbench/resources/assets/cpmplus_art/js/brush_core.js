@@ -574,39 +574,61 @@
     };
     T = null;
   }
+  /**
+   * beta40.5: a stroke works on a WINDOW of the texture around what it paints (w x h at off, in texture pixels), not
+   * on a copy of the whole picture: on an 8192 px texture the copy took 0.25 s and 0.5 GB to start a stroke, an HD
+   * stroke layer was 1 GB more and the end of a fading stroke cleared all of it again. ensure() grows the window
+   * before each draw call paints (never inside the loops, which keep references to the buffers); off is in texture
+   * pixels, so a pixel layer growing under the brush (new offset) leaves it valid.
+   */
   function targetFor(tex) {
     for (var i = 0; i < S.targets.length; i++) if (S.targets[i].tex === tex) return S.targets[i];
     var src = L.textureCanvasInfo(tex); if (!src || !src.canvas || !src.ctx) return null;
-    var c = src.canvas, data = src.ctx.getImageData(0, 0, c.width, c.height), off = src.offset || [0, 0];
-    var tg = { tex: tex, src: src, ctx: src.ctx, w: c.width, h: c.height, off: [off[0], off[1]], orig: new Uint8ClampedArray(data.data), img: data, rec: new Map(), dirty: null, sides: [], area: null, virtual: false, pixel: pixelFor(tex, c.width) };
+    var tg = { tex: tex, src: src, ctx: src.ctx, w: 0, h: 0, off: [0, 0], orig: new Uint8ClampedArray(4), img: new ImageData(1, 1), rec: new Map(), dirty: null, sides: [], area: null, virtual: false, pixel: pixelFor(tex, src.canvas.width) };
     S.targets.push(tg);
     return tg;
+  }
+  /** the window covers texture pixels x0..x1, y0..y1 (inclusive, clipped to the canvas) */
+  function ensure(tg, x0, y0, x1, y1) {
+    if (tg.virtual) return;
+    var c = tg.src.canvas, ctx = tg.src.ctx || tg.ctx, lo = tg.src.offset || [0, 0];
+    x0 = Math.max(Math.floor(x0), lo[0]); y0 = Math.max(Math.floor(y0), lo[1]); x1 = Math.min(Math.ceil(x1), lo[0] + c.width - 1); y1 = Math.min(Math.ceil(y1), lo[1] + c.height - 1);
+    if (x1 < x0 || y1 < y0) return;
+    var has = tg.w > 0, wx0 = tg.off[0], wy0 = tg.off[1], wx1 = wx0 + tg.w - 1, wy1 = wy0 + tg.h - 1;
+    if (has && x0 >= wx0 && y0 >= wy0 && x1 <= wx1 && y1 <= wy1) return;
+    var nx0 = has ? Math.min(x0, wx0) : x0, ny0 = has ? Math.min(y0, wy0) : y0, nx1 = has ? Math.max(x1, wx1) : x1, ny1 = has ? Math.max(y1, wy1) : y1;
+    // room to go on in the directions it grew (half the window, at least 256 px): a long stroke reallocates rarely
+    var mx = Math.max(256, (nx1 - nx0) >> 1), my = Math.max(256, (ny1 - ny0) >> 1);
+    if (!has || x0 < wx0) nx0 -= mx; if (!has || x1 > wx1) nx1 += mx; if (!has || y0 < wy0) ny0 -= my; if (!has || y1 > wy1) ny1 += my;
+    nx0 = Math.max(nx0, lo[0]); ny0 = Math.max(ny0, lo[1]); nx1 = Math.min(nx1, lo[0] + c.width - 1); ny1 = Math.min(ny1, lo[1] + c.height - 1);
+    var nw = nx1 - nx0 + 1, nh = ny1 - ny0 + 1;
+    // outside the old window the canvas still has the stroke-start pixels (the stroke only writes inside it)
+    var img = ctx.getImageData(nx0 - lo[0], ny0 - lo[1], nw, nh), orig = new Uint8ClampedArray(img.data);
+    if (has) {
+      var dx = wx0 - nx0, dy = wy0 - ny0, ow = tg.w, y;
+      for (y = 0; y < tg.h; y++) {
+        var s4 = y * ow * 4, d4 = ((y + dy) * nw + dx) * 4;
+        orig.set(tg.orig.subarray(s4, s4 + ow * 4), d4); img.data.set(tg.img.data.subarray(s4, s4 + ow * 4), d4);
+      }
+      if (tg.L) tg.L = tg.L.map(function (ly) {
+        var A = new Float32Array(nw * nh), C = new Float32Array(nw * nh * 3);
+        for (var yy = 0; yy < tg.h; yy++) { var s1 = yy * ow, d1 = (yy + dy) * nw + dx; A.set(ly.A.subarray(s1, s1 + ow), d1); C.set(ly.C.subarray(s1 * 3, (s1 + ow) * 3), d1 * 3); }
+        return Object.assign({}, ly, { A: A, C: C });
+      });
+      if (tg.dirty) tg.dirty = { x0: tg.dirty.x0 + dx, y0: tg.dirty.y0 + dy, x1: tg.dirty.x1 + dx, y1: tg.dirty.y1 + dy };
+    }
+    tg.img = img; tg.orig = orig; tg.w = nw; tg.h = nh; tg.off = [nx0, ny0];
   }
   function virtualTarget(w, h, fill, pixel) {
     var img = new ImageData(w, h);
     for (var y = 0; y < h; y++) for (var x = 0; x < w; x++) { var c = fill(x, y), i = (y * w + x) * 4; img.data[i] = c[0]; img.data[i + 1] = c[1]; img.data[i + 2] = c[2]; img.data[i + 3] = c.length > 3 ? c[3] : 255; }
     return { tex: null, src: null, ctx: null, w: w, h: h, off: [0, 0], orig: new Uint8ClampedArray(img.data), img: img, rec: new Map(), dirty: null, sides: [], area: null, virtual: true, pixel: pixel !== false };
   }
-  /** a texture layer can grow while painting (Blockbench expands it under the brush): move the buffers along */
-  function syncTarget(tg) {
-    if (tg.virtual) return;
-    var c = tg.src.canvas, off = tg.src.offset || [0, 0];
-    if (c.width === tg.w && c.height === tg.h && off[0] === tg.off[0] && off[1] === tg.off[1]) return;
-    var nw = c.width, nh = c.height, dx = tg.off[0] - off[0], dy = tg.off[1] - off[1];
-    var cur = tg.ctx.getImageData(0, 0, nw, nh), orig = new Uint8ClampedArray(nw * nh * 4);
-    var NL = tg.L ? tg.L.map(function (ly) { return { A: new Float32Array(nw * nh), C: new Float32Array(nw * nh * 3), blend: ly.blend }; }) : null;
-    for (var y = 0; y < tg.h; y++) {
-      var ny = y + dy; if (ny < 0 || ny >= nh) continue;
-      for (var x = 0; x < tg.w; x++) {
-        var nx = x + dx; if (nx < 0 || nx >= nw) continue;
-        var s1 = y * tg.w + x, d1 = ny * nw + nx, si = s1 * 4, di = d1 * 4;
-        orig[di] = tg.orig[si]; orig[di + 1] = tg.orig[si + 1]; orig[di + 2] = tg.orig[si + 2]; orig[di + 3] = tg.orig[si + 3];
-        if (NL) for (var k = 0; k < NL.length; k++) { NL[k].A[d1] = tg.L[k].A[s1]; NL[k].C[d1 * 3] = tg.L[k].C[s1 * 3]; NL[k].C[d1 * 3 + 1] = tg.L[k].C[s1 * 3 + 1]; NL[k].C[d1 * 3 + 2] = tg.L[k].C[s1 * 3 + 2]; }
-      }
-    }
-    tg.orig = orig; tg.img = cur; tg.w = nw; tg.h = nh; tg.off = [off[0], off[1]]; tg.dirty = null;
-    if (NL) tg.L = NL;
-  }
+  /**
+   * a texture layer can grow while painting (Blockbench expands it under the brush, the offset changes): the window is
+   * in texture pixels, so it stays where it is; only the canvas it is written to moved (flush reads the offset)
+   */
+  function syncTarget(tg) { }
   function faceArea() {
     var ea = G.Painter && G.Painter.editing_area, restrict = !(G.settings && G.settings.paint_side_restrict && G.settings.paint_side_restrict.value === false);
     return restrict && ea && typeof ea === 'object' ? [ea[0], ea[1], ea[2], ea[3]] : null;
@@ -631,7 +653,8 @@
   function flush() {
     var d = T.dirty; T.dirty = null;
     if (!d || T.virtual || !T.ctx) return;
-    T.ctx.putImageData(T.img, 0, 0, d.x0, d.y0, d.x1 - d.x0 + 1, d.y1 - d.y0 + 1);
+    var lo = T.src.offset || [0, 0];
+    (T.src.ctx || T.ctx).putImageData(T.img, T.off[0] - lo[0], T.off[1] - lo[1], d.x0, d.y0, d.x1 - d.x0 + 1, d.y1 - d.y0 + 1);
   }
   function lockAlpha() { return !T.virtual && !!(G.Painter && G.Painter.lock_alpha); }
   /**
@@ -1313,14 +1336,17 @@
     var tg = targetFor(o.texture); if (!tg) return;
     T = tg;
     var p = preset(), q = modeOf(p), size = Math.max(1, o.size || 1), x = o.x, y = o.y;
+    // scattered stamps can land farther than the brush size
+    var reach = Math.ceil(size * (1.8 + (q.scale || 1) + (q.scatter || 0) * scatterMul())) + 3;
     if (T.tex.layers_enabled && T.src && typeof T.src.expandTo === 'function') {
-      // scattered stamps can land farther than the brush size: let the layer grow there too
-      var reach = Math.ceil(size * (1.8 + (q.scale || 1) + (q.scatter || 0) * scatterMul())) + 3;
       try { T.src.expandTo([x - reach, y - reach], [x + reach, y + reach]); } catch (e) { }
     }
     syncTarget(T);
     T.area = faceArea();
     var side = sideFor(x, y, roleOf(x, y));
+    // the dabs of this call fall between this side's last point and this one, within reach (+ the pixels next to them
+    // that wet / outline brushes read)
+    ensure(T, Math.min(x, side.last[0]) - reach - 4, Math.min(y, side.last[1]) - reach - 4, Math.max(x, side.last[0]) + reach + 4, Math.max(y, side.last[1]) + reach + 4);
     advance(side, x, y);
     try { FAM[q.fam](q, side, x, y, size); } catch (e) { L.warn('brush ' + p.id + ' failed', e); }
     flush();

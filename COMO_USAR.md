@@ -295,7 +295,7 @@ Regras: cada traço é **um Ctrl+Z**; nada vaza pra outra face do modelo; nunca 
 
 ### 🆕 Pincéis (45)
 
-Pincéis no estilo dos mais usados pela comunidade dos apps de desenho (os mais instalados da galeria do ibisPaint), refeitos do zero. Ficam na parte **Pincéis** do painel CPM+ Pintar. Cada pincel tem dois jeitos:
+Pincéis no estilo dos mais usados pela comunidade dos apps de desenho (os mais instalados da galeria do ibisPaint), refeitos do zero. Ficam na parte **Pincéis** do painel CPM+ Pintar. Em textura grande (até 8192 px) eles só trabalham na área em volta do traço, então o tamanho da textura não deixa o pincel mais lento. Cada pincel tem dois jeitos:
 - **HD**: pontas desenhadas, bordas lisas, textura e mistura de cor, como num app de desenho (lápis com grão, render que mistura com a cor de baixo, óleo com cerdas, fita de fogo com brilho, nuvens, penas...). Pra texturas de 128 px ou mais.
 - **Pixel art**: carimbos desenhados pixel a pixel, sem cor nova. Pra skin 64×64.
 
