@@ -75,7 +75,7 @@ public final class W6AnimxInstall {
 		ExportHooks.register(ctx -> {
 			List<String> look = new ArrayList<>();
 			for (Animation an : AnimxUtil.animations()) {
-				for (AnimXray.Row r : AnimXray.analyse(an))if (r.replaces() && r.breaksLook())look.add(an.name);
+				for (AnimXray.Row r : AnimXray.analyse(an, false))if (r.replaces() && r.breaksLook())look.add(an.name);
 			}
 			if (look.isEmpty())return;
 			WarnEntry w = WarnFactory.of(Severity.INFO, "headLook", "cpmplus.w6animx.xray.warn.look", look.size(), String.join(", ", look));

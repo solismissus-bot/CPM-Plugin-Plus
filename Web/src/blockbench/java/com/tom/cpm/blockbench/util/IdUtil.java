@@ -130,16 +130,23 @@ public final class IdUtil {
 		return e.type != ElementType.ROOT_PART || e.duplicated || e.typeData instanceof RootModelType;
 	}
 
+	/** the id as the game sees it (a double), as a long: two ids are the same in game when this is the same */
+	public static long sameDouble(long id) {
+		return (long) (double) id;
+	}
+
 	/**
 	 * Groups of elements whose ids collide in game: the same long, or different longs that are the same double
 	 * (each inner list has 2+ elements, in walk order). Empty when every id is unique.
 	 */
 	public static List<List<ModelElement>> findCollisions(Editor editor) {
-		Map<Double, List<ModelElement>> byD = new HashMap<>();
-		List<Double> order = new ArrayList<>();
+		// beta42: keyed by the double as an exact long (Double's hash in GWT is (int) value: every id above 2^31 had the
+		// same hash, so the map was one long list, 0.3 s on 7,700 parts)
+		Map<Long, List<ModelElement>> byD = new HashMap<>();
+		List<Long> order = new ArrayList<>();
 		Editor.walkElements(editor.elements, e -> {
 			if(!hasStoreId(e) || e.storeID == 0)return;
-			double d = e.storeID;
+			long d = sameDouble(e.storeID);
 			List<ModelElement> l = byD.get(d);
 			if(l == null) {
 				l = new ArrayList<>();
@@ -149,7 +156,7 @@ public final class IdUtil {
 			l.add(e);
 		});
 		List<List<ModelElement>> out = new ArrayList<>();
-		for (Double d : order) {
+		for (Long d : order) {
 			List<ModelElement> l = byD.get(d);
 			if(l.size() > 1)out.add(l);
 		}

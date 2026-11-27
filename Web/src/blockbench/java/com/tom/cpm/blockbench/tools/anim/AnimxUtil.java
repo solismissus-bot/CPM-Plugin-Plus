@@ -246,18 +246,24 @@ public final class AnimxUtil {
 		return null;
 	}
 
-	/** every group below g (any depth) */
+	/** every group below g (any depth), parents before their children */
 	public static List<Group> descendants(Group g) {
 		List<Group> l = new ArrayList<>();
-		if (g == null || g.children == null)return l;
+		collect(g, l);
+		return l;
+	}
+
+	// beta42: one list for the whole walk (each level copied its children's lists into its own: the export check ran
+	// it for every animation and vanilla part, 0.4 s on a 7,700 part model)
+	private static void collect(Group g, List<Group> l) {
+		if (g == null || g.children == null)return;
 		for (int i = 0; i < g.children.length; i++) {
 			Object c = g.children.getAt(i);
 			if (c instanceof Group) {
 				l.add((Group) c);
-				l.addAll(descendants((Group) c));
+				collect((Group) c, l);
 			}
 		}
-		return l;
 	}
 
 	/** lang key of a vanilla part name (cpmplus.w6animx.part.&lt;name&gt;) */

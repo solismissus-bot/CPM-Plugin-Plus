@@ -216,6 +216,14 @@ public class ImageIO implements IImageIO {
 
 	public static void save(Image img, OutputStream os) throws IOException {
 		// CPM+ (big textures): Node's zlib on desktop (FastPng); the decoded pixels are the same as pngj's file
+		// CPM+ (beta42): straight into a project file entry as a Uint8Array
+		if(os instanceof ByteArrays.RawSink) {
+			Object u8 = FastPng.writeU8(img);
+			if(u8 != null) {
+				((ByteArrays.RawSink) os).writeRaw(u8);
+				return;
+			}
+		}
 		byte[] fast = FastPng.write(img);
 		if(fast != null) {
 			os.write(fast);

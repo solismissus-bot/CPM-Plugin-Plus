@@ -28,7 +28,9 @@ import com.tom.cpm.web.client.util.JSZip;
 import com.tom.cpm.web.client.util.JSZip.ZipEntry;
 import com.tom.cpm.web.client.util.JSZip.ZipFileProperties;
 import com.tom.cpm.web.client.util.JSZip.ZipWriteProperties;
+import com.tom.cpm.web.client.util.NativeZip;
 
+import elemental2.core.JsArray;
 import elemental2.core.JsObject;
 import elemental2.dom.Blob;
 import elemental2.dom.DomGlobal;
@@ -140,14 +142,63 @@ public class ProjectFile implements IProject {
 	public OutputStream setAsStream(String path) throws IOException {
 		if(!setEntry(path, new byte[0]))
 			throw new FileNotFoundException();
-		return new ByteArrayOutputStream() {
+		return new EntryStream(path);
+	}
 
-			@Override
-			public void close() throws IOException {
-				if(!setEntry(path, toByteArray()))
-					throw new FileNotFoundException();
+	/**
+	 * CPM+ (beta42): the stream of one entry. A JSON text or a PNG handed over whole is kept as the Uint8Array it
+	 * becomes (TextEncoder / FastPng): saving a big project made, per JSON file, a Java byte[] (a JS array in GWT),
+	 * copied it twice and turned it back into a Uint8Array for the zip - 4 s for 125 MB. Bytes written the normal way
+	 * still work (anything already handed over is put in front of them).
+	 */
+	private class EntryStream extends ByteArrayOutputStream implements ProjectWriter.TextSink, ByteArrays.RawSink {
+		private final String path;
+		private Object raw;
+
+		private EntryStream(String path) {
+			this.path = path;
+		}
+
+		@Override
+		public boolean writeText(String text) throws IOException {
+			Object u8 = ByteArrays.utf8OrNull(text);
+			if(u8 == null)return false;
+			writeRaw(u8);
+			return true;
+		}
+
+		@Override
+		public void writeRaw(Object uint8Array) throws IOException {
+			if(raw != null || size() > 0)spillThen(ByteArrays.toBytes(uint8Array));
+			else raw = uint8Array;
+		}
+
+		private void spillThen(byte[] more) {
+			if(raw != null) {
+				byte[] b = ByteArrays.toBytes(raw);
+				raw = null;
+				super.write(b, 0, b.length);
 			}
-		};
+			if(more != null)super.write(more, 0, more.length);
+		}
+
+		@Override
+		public void write(int b) {
+			spillThen(null);
+			super.write(b);
+		}
+
+		@Override
+		public void write(byte[] b, int off, int len) {
+			spillThen(null);
+			super.write(b, off, len);
+		}
+
+		@Override
+		public void close() throws IOException {
+			boolean ok = raw != null ? setRaw(path, raw) : setEntry(path, toByteArray());
+			if(!ok)throw new FileNotFoundException();
+		}
 	}
 
 	public CompletableFuture<Void> load(File file) {
@@ -251,15 +302,50 @@ public class ProjectFile implements IProject {
 	public Promise<Blob> save() {
 		try {
 			time("save");
+			// CPM+ (beta42): Node's zlib on its own threads (NativeZip) on desktop, the same entries in the same order;
+			// JSZip when it is not there (website) or fails
+			JsArray<Object> list = new JsArray<>();
+			Deque<ZEntry> walk = new LinkedList<>();
+			walk.push(new ZEntry(root, null, ""));
+			while (!walk.isEmpty()) {
+				ZEntry directory = walk.pop();
+				for (java.util.Map.Entry<String, Entry> e : directory.entry.children.entrySet()) {
+					String name = directory.prefix + e.getKey();
+					if(e.getValue().children != null) {
+						list.push(NativeZip.entry(name + "/", null, true));
+						walk.push(new ZEntry(e.getValue(), null, name + "/"));
+					} else {
+						list.push(NativeZip.entry(name, e.getValue().zipData(), e.getKey().endsWith(".png")));
+					}
+				}
+			}
+			Promise<Blob> fast = NativeZip.write(list);
+			if(fast != null) {
+				return fast.then(b -> {
+					timeEnd("save");
+					return Promise.resolve(b);
+				}, err -> {
+					DomGlobal.console.warn("CPM+: native zip failed, writing with JSZip", err);
+					return saveJSZip();
+				});
+			}
+			return saveJSZip();
+		} catch (Throwable e) {
+			return Promise.reject(e);
+		}
+	}
+
+	private Promise<Blob> saveJSZip() {
+		try {
 			JSZip zip = new JSZip();
 			Deque<ZEntry> queue = new LinkedList<>();
-			queue.push(new ZEntry(root, zip));
+			queue.push(new ZEntry(root, zip, ""));
 			ZEntry directory;
 			while (!queue.isEmpty()) {
 				directory = queue.pop();
 				for (java.util.Map.Entry<String, Entry> e : directory.entry.children.entrySet()) {
 					if(e.getValue().children != null) {
-						queue.push(new ZEntry(e.getValue(), directory.zip.folder(e.getKey())));
+						queue.push(new ZEntry(e.getValue(), directory.zip.folder(e.getKey()), ""));
 					} else {
 						directory.zip.fileBinary(e.getKey(), e.getValue().zipData(), ZipFileProperties.binary(e.getKey().endsWith(".png")));
 					}
@@ -446,10 +532,13 @@ public class ProjectFile implements IProject {
 	private static class ZEntry {
 		private Entry entry;
 		private JSZip zip;
+		/** CPM+ (beta42): the folder's path in the zip ('' or 'name/') for NativeZip */
+		private String prefix;
 
-		public ZEntry(Entry entry, JSZip zip) {
+		public ZEntry(Entry entry, JSZip zip, String prefix) {
 			this.entry = entry;
 			this.zip = zip;
+			this.prefix = prefix;
 		}
 	}
 }

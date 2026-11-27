@@ -34,10 +34,15 @@ public final class FastPng {
 
 	/** the PNG file of an image, null when native zlib is not there (pngj writes it then) */
 	public static byte[] write(Image img) {
+		Object u8 = writeU8(img);
+		return u8 == null ? null : ByteArrays.toBytes(u8);
+	}
+
+	/** CPM+ (beta42): {@link #write} as a Uint8Array (no Java byte[]), null when native zlib is not there */
+	public static Object writeU8(Image img) {
 		try {
 			if(img == null || !available())return null;
-			Object u8 = encode(img.getData(), img.getWidth(), img.getHeight());
-			return u8 == null ? null : ByteArrays.toBytes(u8);
+			return encode(img.getData(), img.getWidth(), img.getHeight());
 		} catch (Throwable e) {
 			return null;
 		}
@@ -50,7 +55,8 @@ public final class FastPng {
 	private static Object zl;
 	private static boolean zlTried;
 
-	private static native Object zlib()/*-{
+	/** Node's zlib on desktop (null on the website); also used by NativeZip */
+	static native Object zlib()/*-{
 		if (@com.tom.cpm.web.client.util.FastPng::zlTried) return @com.tom.cpm.web.client.util.FastPng::zl;
 		@com.tom.cpm.web.client.util.FastPng::zlTried = true;
 		var z = null;

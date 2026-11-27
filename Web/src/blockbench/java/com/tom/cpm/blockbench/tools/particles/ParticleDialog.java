@@ -251,7 +251,8 @@ public final class ParticleDialog {
 		try {
 			String wh = Project.getData().wearerSkinHash;
 			Texture t = RootUtil.findSkinTexture();
-			return wh != null && t != null && t.source != null && wh.equals(com.tom.cpm.blockbench.format.ProjectData.hash(t.source));
+			String fresh = t != null ? t.freshSource() : null;// CPM+ (beta43)
+			return wh != null && fresh != null && wh.equals(com.tom.cpm.blockbench.format.ProjectData.hash(fresh));
 		} catch (Throwable e) {
 			return false;
 		}

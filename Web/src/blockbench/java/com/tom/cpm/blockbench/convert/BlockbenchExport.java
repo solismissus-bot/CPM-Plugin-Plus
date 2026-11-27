@@ -1907,7 +1907,8 @@ public class BlockbenchExport {
 			// editor's default skin into the model (keep 'use player skin')
 			if(tst == TextureSheetType.SKIN) {
 				String wh = Project.getData().wearerSkinHash;
-				if(wh != null && t.source != null && wh.equals(ProjectData.hash(t.source))) {
+				String fresh = t.freshSource();// CPM+ (beta43): the PNG of the last strokes too
+				if(wh != null && fresh != null && wh.equals(ProjectData.hash(fresh))) {
 					fe.provider.size = new Vec2i(t.uv_width, t.uv_height);
 					wearerSkinKept = true;
 					return Promise.resolve((Void) null);
@@ -1939,7 +1940,7 @@ public class BlockbenchExport {
 	 * Encoding stays pngj.
 	 */
 	private Promise<Image> loadTextureImage(Texture t) {
-		final String src = t.source;
+		final String src = t.freshSource();// CPM+ (beta43): not a PNG still being made after a paint stroke
 		TextureDecodeCache.Hit hit = TextureDecodeCache.get(t.uuid, src);
 		if(hit != null) {
 			texBytes += hit.bytes;// CPM+ : size estimate

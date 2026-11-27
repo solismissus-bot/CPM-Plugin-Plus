@@ -63,9 +63,19 @@ public final class UndoRefresh {
 
 	private static boolean touches(Object save) {
 		if (save == null || !"object".equals(Js.typeof(save)))return false;
+		// CPM+ (beta43): a paint stroke undone / redone from its kept blocks changes only pixels (model_perf.js):
+		// refreshing the whole CPM view (every bone: 0.4 s on a weak CPU with 7,700 groups) was for nothing
+		if (pixelsOnly(save))return false;
 		JsPropertyMap<Object> s = Js.asPropertyMap(save);
 		return s.has("elements") || s.has("group") || s.has("groups") || s.has("outliner") || s.has("textures");
 	}
+
+	private static native boolean pixelsOnly(Object save)/*-{
+		var t = save.cpm_tiles;
+		if (!t || typeof t.has !== 'function' || !save.textures || save.elements || save.group || save.groups || save.outliner) return false;
+		for (var k in save.textures) if (!t.has(k)) return false;
+		return true;
+	}-*/;
 
 	private static void refresh() {
 		pending = false;

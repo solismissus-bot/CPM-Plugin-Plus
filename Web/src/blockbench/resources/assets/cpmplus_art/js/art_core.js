@@ -490,6 +490,24 @@
       floor_coordinates: function () { return G.BarItems.slider_brush_softness.get() == 0; }
     };
   }
+  /**
+   * beta42: the brushes that work pixel by pixel through Blockbench (Sombra, Pontilhado, Ruído, Esfumar) are called
+   * for every pixel along the stroke and each call goes over the whole brush: at 1024 px that is a million pixels for
+   * every pixel the mouse moves (seconds per move on an 8k texture). Above 40 px they space their dabs like
+   * Blockbench's own brush (size / 12: the edge of a 1024 px stroke can differ by a pixel or two); at 40 px and below
+   * nothing changes. when(): false keeps one dab per pixel (Esfumar's drag modes, which move the colour per dab).
+   */
+  function spaced(b, when) {
+    Object.defineProperty(b, 'interval', {
+      configurable: true, enumerable: true,
+      get: function () {
+        var s = 1;
+        try { s = (G.Painter && G.Painter.current && G.Painter.current.dynamic_brush_size) || G.BarItems.slider_brush_size.get() || 1; } catch (e) { }
+        return s > 40 && (!when || when()) ? s / 12 : 1;
+      }
+    });
+    return b;
+  }
   function makeTool(id, nameKey, icon, brush) {
     return mk('Tool', id, {
       name: t(nameKey), description: t(nameKey + '.desc'), icon: icon, category: 'tools', toolbar: 'brush',
@@ -506,18 +524,37 @@
   var stroke = { map: null, tex: null, fam: null, ramps: null, seed: 1, last: null, dab: 0, snap: null };
   var fixedSeed = null;
   function beginStroke(o) {
-    stroke.map = new Map();
+    stroke.map = new Map(); stroke.tileKey = null; stroke.tile = null;
     stroke.tex = o && o.texture;
     stroke.fam = null; stroke.ramps = null; stroke.snap = null; stroke.dab = 0;
     stroke.seed = fixedSeed !== null ? fixedSeed : ((stroke.seed * 1103515245 + 12345 + Date.now()) & 0x7fffffff);
     stroke.last = null; stroke.lasts = []; stroke.lastBy = {}; mirrorNo = 0;
+    // beta42: the settings of a pixel brush are read once per stroke (they were read for every pixel)
+    stroke.shade = null; stroke.dither = null; stroke.noise = null; stroke.labs = null;
   }
+  /**
+   * beta42: kept in 64 x 64 tiles of typed arrays (colour bytes, weight, recorded?) instead of one Map entry and one
+   * object per pixel (a 1024 px brush made a million of them per dab). The same values: Blockbench's pixels are whole
+   * bytes (alpha = byte / 255). The record returned is shared: read it right away, change its weight with recW().
+   */
+  var REC = { r: 0, g: 0, b: 0, a: 0, w: 0, t: null, i: 0 };
   function strokeRecord(x, y, px, once) {
-    var k = (y << 16) ^ x, rec = stroke.map ? stroke.map.get(k) : null;
-    if (!rec) { rec = { r: px.r, g: px.g, b: px.b, a: px.a, w: 0 }; if (stroke.map) stroke.map.set(k, rec); }
-    else if (!once) { rec.r = px.r; rec.g = px.g; rec.b = px.b; rec.a = px.a; rec.w = 0; }
-    return rec;
+    var tiles = stroke.map;
+    if (!tiles) { REC.r = px.r; REC.g = px.g; REC.b = px.b; REC.a = px.a; REC.w = 0; REC.t = null; return REC; }
+    var tx = Math.floor(x / 64), ty = Math.floor(y / 64), key = (ty + 32768) * 65536 + (tx + 32768), t;
+    if (key === stroke.tileKey) t = stroke.tile;
+    else {
+      t = tiles.get(key);
+      if (!t) { t = { c: new Uint8Array(16384), w: new Float64Array(4096), has: new Uint8Array(4096) }; tiles.set(key, t); }
+      stroke.tileKey = key; stroke.tile = t;
+    }
+    var i = (y - ty * 64) * 64 + (x - tx * 64), i4 = i * 4, c = t.c;
+    if (!t.has[i] || !once) { c[i4] = px.r; c[i4 + 1] = px.g; c[i4 + 2] = px.b; c[i4 + 3] = Math.round(px.a * 255); t.w[i] = 0; t.has[i] = 1; }
+    REC.r = c[i4]; REC.g = c[i4 + 1]; REC.b = c[i4 + 2]; REC.a = c[i4 + 3] / 255; REC.w = t.w[i]; REC.t = t; REC.i = i;
+    return REC;
   }
+  /** the strongest weight applied so far to the pixel of the last strokeRecord */
+  function recW(w) { REC.w = w; if (REC.t) REC.t.w[REC.i] = w; }
   /** blends the target colour over the original by w; w = 1 gives the exact colour (pixel-art safe) */
   function finish(px, rec, rgb, w) {
     if (w >= 0.999) return { r: rgb[0], g: rgb[1], b: rgb[2], a: px.a };
@@ -549,22 +586,27 @@
     }
     return hueShade(rgb, dir, k);
   }
-  function shadePixel(x, y, px, alpha, o) {
-    if (!px || px.a <= 0) return px;
-    var once = opt('shade.once', true);
-    var rec = strokeRecord(x, y, px, once);
-    var w = clamp(alpha * (o && o.opacity !== undefined ? o.opacity : 1), 0, 1);
-    if (once) { if (w <= rec.w + 1e-6) return px; rec.w = w; }
+  /** the settings of this stroke, and the shaded colour of every colour met (the same for the whole stroke) */
+  function shadeConfig(o) {
     var mode = opt('shade.mode', 'hue');
     // hsl: the sliders are the left-click change; other modes: the 'Clique esquerdo' choice. Secondary click = opposite
     var dir = mode === 'hsl' ? 1 : (opt('shade.dir', 'darken') === 'darken' ? -1 : 1);
     if (secondaryClick(o && o.event)) dir = -dir;
-    var target = shadeColour([rec.r, rec.g, rec.b], dir, mode, shadeStrength(), o && o.texture);
+    return { once: opt('shade.once', true), mode: mode, dir: dir, k: shadeStrength(), cache: new Map() };
+  }
+  function shadePixel(x, y, px, alpha, o) {
+    if (!px || px.a <= 0) return px;
+    var cfg = stroke.shade || (stroke.shade = shadeConfig(o));
+    var rec = strokeRecord(x, y, px, cfg.once);
+    var w = clamp(alpha * (o && o.opacity !== undefined ? o.opacity : 1), 0, 1);
+    if (cfg.once) { if (w <= rec.w + 1e-6) return px; recW(w); }
+    var key = (rec.r << 16) | (rec.g << 8) | rec.b, target = cfg.cache.get(key);
+    if (target === undefined) { target = shadeColour([rec.r, rec.g, rec.b], cfg.dir, cfg.mode, cfg.k, o && o.texture) || null; cfg.cache.set(key, target); }
     if (!target) return px;
     return finish(px, rec, target, w);
   }
   function installShade() {
-    var b = brushBase();
+    var b = spaced(brushBase());
     b.onStrokeStart = function (o) { beginStroke(o); };
     b.changePixel = function (x, y, px, alpha, o) { return shadePixel(x, y, px, alpha, o); };
     shade.tool = makeTool('cpmplus_art_shade', 'cpmplus.art.shade', 'tonality', b);
@@ -677,7 +719,7 @@
    */
   function makeSnap(ctx, off) {
     var c = ctx.canvas, w = c.width, h = c.height, d = ctx.getImageData(0, 0, w, h).data;
-    var s = { ctx: ctx, w: w, h: h, off: [off[0], off[1]], d: d, done: new Map(), mean: new Map() };
+    var s = { ctx: ctx, w: w, h: h, off: [off[0], off[1]], d: d, done: weights(), mean: new Map() };
     s.get = function (x, y) {
       x = Math.round(x); y = Math.round(y);
       var face = G.Painter && G.Painter.editing_area;
@@ -690,12 +732,29 @@
     return s;
   }
   /**
+   * beta42: a weight per pixel (-1 = none yet) in 64 x 64 tiles of a Float64Array, instead of a Map entry per pixel
+   * (a 1024 px smudge made a million per dab)
+   */
+  function weights() { return { tiles: new Map(), key: null, tile: null }; }
+  function wTile(m, x, y, make) {
+    var tx = Math.floor(x / 64), ty = Math.floor(y / 64), key = (ty + 32768) * 65536 + (tx + 32768);
+    if (key === m.key) return m.tile;
+    var t = m.tiles.get(key);
+    if (!t) { if (!make) return null; t = new Float64Array(4096).fill(-1); m.tiles.set(key, t); }
+    m.key = key; m.tile = t;
+    return t;
+  }
+  function wGet(m, x, y) { var t = wTile(m, x, y, false); return t ? t[(y - Math.floor(y / 64) * 64) * 64 + (x - Math.floor(x / 64) * 64)] : -1; }
+  function wSet(m, x, y, v) { wTile(m, x, y, true)[(y - Math.floor(y / 64) * 64) * 64 + (x - Math.floor(x / 64) * 64)] = v; }
+  /**
    * the mean colour of the painted pixels around (x, y), radius r, as they were when the stroke started and inside
    * the face being painted -> [r, g, b] or null. Kept per pixel: a soft brush asks again every time the pixel's weight
    * grows, and a big soft brush read a thousand pixels each time (40 to 250 ms per pixel of stroke).
    */
   function snapMean(s, x, y, r) {
-    var key = (y * 65536 + x) * 64 + Math.min(63, r), hit = s.mean.get(key);
+    // (beta42: kept only for small brushes - a big brush's table always holds the dab and a Map entry per pixel was
+    // heavier than the 4 reads)
+    var keep = r <= 31, key = (y * 65536 + x) * 64 + Math.min(63, r), hit = keep ? s.mean.get(key) : undefined;
     if (hit !== undefined) return hit;
     var face = G.Painter && G.Painter.editing_area, x0 = s.off[0], y0 = s.off[1], x1 = s.off[0] + s.w - 1, y1 = s.off[1] + s.h - 1;
     if (face && typeof face === 'object') { x0 = Math.max(x0, Math.floor(face[0])); y0 = Math.max(y0, Math.floor(face[1])); x1 = Math.min(x1, Math.ceil(face[2]) - 1); y1 = Math.min(y1, Math.ceil(face[3]) - 1); }
@@ -709,19 +768,20 @@
       var n = t.N[e] - t.N[b] - t.N[c] + t.N[a];
       if (n) out = [(t.R[e] - t.R[b] - t.R[c] + t.R[a]) / n, (t.G[e] - t.G[b] - t.G[c] + t.G[a]) / n, (t.B[e] - t.B[b] - t.B[c] + t.B[a]) / n];
     }
-    s.mean.set(key, out);
+    if (keep) s.mean.set(key, out);
     return out;
   }
   /**
    * the summed-area table of the stroke-start pixels (r, g, b and how many are painted, transparent ones left out) over
    * a window holding texture pixels x0..x1, y0..y1; rebuilt around them (256 px of margin) when they are not inside
    */
-  function satFor(s, x0, y0, x1, y1) {
+  function satFor(s, x0, y0, x1, y1, margin) {
     var t = s.sat;
     if (t && x0 >= t.x0 && y0 >= t.y0 && x1 < t.x0 + t.w && y1 < t.y0 + t.h) return t;
-    var m = Math.max(256, x1 - x0, y1 - y0), sx0 = Math.max(s.off[0], x0 - m), sy0 = Math.max(s.off[1], y0 - m);
+    var m = margin !== undefined ? margin : Math.max(256, x1 - x0, y1 - y0), sx0 = Math.max(s.off[0], x0 - m), sy0 = Math.max(s.off[1], y0 - m);
     var sx1 = Math.min(s.off[0] + s.w - 1, x1 + m), sy1 = Math.min(s.off[1] + s.h - 1, y1 + m), w = sx1 - sx0 + 1, h = sy1 - sy0 + 1, W1 = w + 1;
-    var n = W1 * (h + 1), R = new Float64Array(n), Gs = new Float64Array(n), Bs = new Float64Array(n), N = new Float64Array(n), d = s.d;
+    // (beta42: whole numbers below 2^32 fit a Uint32Array - half the memory of a big brush's table, the same sums)
+    var n = W1 * (h + 1), A = n * 255 < 4294967296 ? Uint32Array : Float64Array, R = new A(n), Gs = new A(n), Bs = new A(n), N = new A(n), d = s.d;
     for (var yy = 0; yy < h; yy++) {
       var rr = 0, rg = 0, rb = 0, rn = 0, i = ((sy0 + yy - s.off[1]) * s.w + (sx0 - s.off[0])) * 4, o = (yy + 1) * W1, u = yy * W1;
       for (var xx = 0; xx < w; xx++, i += 4) {
@@ -755,14 +815,18 @@
     var strength = (G.BarItems.cpmplus_art_smudge_strength ? G.BarItems.cpmplus_art_smudge_strength.get() : 100) / 100;
     var r = Math.max(1, Math.round((o.size || 1) / 4)), useSnap = opt('smudge.snap', false);
     if (useSnap && !stroke.snap) stroke.snap = snapper(o.texture);
+    // beta42: the summed-area table for every pixel of this dab at once (it was rebuilt around the first pixel that
+    // asked, so a big brush rebuilt it again and again inside one dab: 1 s a dab at 1024 px). The same sums.
+    var R = Math.ceil((o.size || 1) / 2) + 2;
+    if (R > 64) satFor(snap, Math.floor(o.x) - R - r, Math.floor(o.y) - R - r, Math.ceil(o.x) + R + r, Math.ceil(o.y) + R + r, Math.max(32, Math.ceil(R / 5)));
     editBrush(o, function (px, local, x, y) {
       if (px.a <= 0) return px;// never paints where there is nothing: the shape (alpha) of the texture is kept
       var me = snap.get(x, y); if (!me || me[3] === 0) return px;
-      var a = clamp(strength * local * bs.opacity, 0, 1), key = y * 65536 + x, prev = snap.done.get(key);
-      if (prev !== undefined && a <= prev + 1e-6) return px;
+      var a = clamp(strength * local * bs.opacity, 0, 1), prev = wGet(snap.done, x, y);
+      if (prev >= 0 && a <= prev + 1e-6) return px;
       var mean = snapMean(snap, Math.round(x), Math.round(y), r);
       if (!mean) return px;
-      snap.done.set(key, a);
+      wSet(snap.done, x, y, a);
       var rgb = lerpRgb([me[0], me[1], me[2]], mean, a);
       if (useSnap) rgb = stroke.snap(rgb);
       return { r: byte(rgb[0]), g: byte(rgb[1]), b: byte(rgb[2]), a: px.a };
@@ -773,23 +837,31 @@
    * colour; the checker is fixed to the texture so it lines up). Read from the stroke start: a stroke gives a 2 px
    * band, going over it again in a new stroke widens it.
    */
+  /** OKLab of a colour, kept for the stroke (Esfumar pixel compares every pixel with its 8 neighbours) */
+  function labOf(c) {
+    var m = stroke.labs || (stroke.labs = new Map()), k = ckey(c[0], c[1], c[2]), v = m.get(k);
+    if (!v) { v = rgbToOklab(c[0], c[1], c[2]); m.set(k, v); }
+    return v;
+  }
   function smudgePxPixel(x, y, px, alpha, o) {
     if (!px || px.a <= 0 || !o || !o.ctx) return px;
     var snap = strokeSnap(o.ctx), me = snap.get(x, y);
     if (!me || me[3] === 0) return px;
-    var counts = {}, best = null, bestN = 0;
+    var counts = {}, best = null, bestN = 0, A = labOf(me);
     for (var j = -1; j <= 1; j++) for (var i = -1; i <= 1; i++) {
       if (!i && !j) continue;
       var c = snap.get(x + i, y + j);
       if (!c || c[3] === 0 || (c[0] === me[0] && c[1] === me[1] && c[2] === me[2])) continue;
-      if (okDist(me, c) < 0.02) continue;// almost the same colour (noise of an HD texture): not a border
+      // almost the same colour (noise of an HD texture): not a border (okDist, with the OKLab of each colour kept)
+      var B = labOf(c);
+      if (Math.sqrt((A[0] - B[0]) * (A[0] - B[0]) + (A[1] - B[1]) * (A[1] - B[1]) + (A[2] - B[2]) * (A[2] - B[2])) < 0.02) continue;
       var k = ckey(c[0], c[1], c[2]);
       counts[k] = (counts[k] || 0) + 1;
       if (counts[k] > bestN) { bestN = counts[k]; best = c; }
     }
     if (!best) return px;
     // the same order on both sides of the border, so both halves of the band make ONE checker
-    var la = toLch(me[0], me[1], me[2]).L, lb = toLch(best[0], best[1], best[2]).L;
+    var la = A[0], lb = labOf(best)[0];
     var meFirst = la > lb || (la === lb && ckey(me[0], me[1], me[2]) > ckey(best[0], best[1], best[2]));
     var hi = meFirst ? me : best, lo = meFirst ? best : me, use = ((x + y) & 1) ? hi : lo;
     return { r: use[0], g: use[1], b: use[2], a: px.a };
@@ -849,9 +921,9 @@
     try { if (tool && tool.tool_settings && tool.tool_settings.brush_size === undefined) tool.tool_settings.brush_size = size; } catch (e) { }
   }
   function installSmudge() {
-    var b = brushBase();
+    // (the drag modes move the colour by the distance between two dabs: one dab per pixel, as before)
+    var b = spaced(brushBase(), function () { var k = opt('smudge.kind', 'mix'); return k !== 'drag' && k !== 'dragpx'; });
     b.blend_modes = false;
-    b.interval = 1;
     b.screen_space = false;// painted in texture space: face limits + mirror painting stay on
     b.onStrokeStart = function (o) { beginStroke(o); stroke.snap = null; stroke.snaps = null; stroke.dab = 0; };
     b.draw = function (o) { smudgeDab(o); };
@@ -864,7 +936,7 @@
     smudge.snap = toggle('cpmplus_art_smudge_snap', 'cpmplus.art.smudge.snap', 'palette', false, 'smudge.snap',
       function () { return on() && ['mix', 'drag'].indexOf(opt('smudge.kind', 'mix')) >= 0; });
     // Esfumar pixel: its own tool, nothing to set
-    var bp = brushBase();
+    var bp = spaced(brushBase());
     bp.blend_modes = false;
     bp.onStrokeStart = function (o) { beginStroke(o); stroke.snaps = null; };
     bp.changePixel = function (x, y, px, alpha, o) { return smudgePxPixel(x, y, px, alpha, o); };
@@ -886,44 +958,52 @@
     }
     return m;
   })();
+  function posMod(a, n) { return ((a % n) + n) % n; }
   /** threshold 0..1 of a pattern at a texture pixel (a cell is 'on' when threshold < density) */
   function ditherThreshold(pattern, x, y, shift) {
     // shift moves the pattern sideways (a diagonal shift would leave the checker unchanged)
-    var sx = x + (shift || 0), sy = y, m = function (a, n) { return ((a % n) + n) % n; };
+    var sx = x + (shift || 0), sy = y;
     switch (pattern) {
-      case 'bayer4': return (BAYER4[m(sy, 4)][m(sx, 4)] + 0.5) / 16;
-      case 'bayer8': return (BAYER8[m(sy, 8)][m(sx, 8)] + 0.5) / 64;
-      case 'lines_h': return (m(sy, 4) + 0.5) / 4;
-      case 'lines_v': return (m(sx, 4) + 0.5) / 4;
-      case 'diag': return (m(sx + sy, 4) + 0.5) / 4;
+      case 'bayer4': return (BAYER4[posMod(sy, 4)][posMod(sx, 4)] + 0.5) / 16;
+      case 'bayer8': return (BAYER8[posMod(sy, 8)][posMod(sx, 8)] + 0.5) / 64;
+      case 'lines_h': return (posMod(sy, 4) + 0.5) / 4;
+      case 'lines_v': return (posMod(sx, 4) + 0.5) / 4;
+      case 'diag': return (posMod(sx + sy, 4) + 0.5) / 4;
       case 'noise': return hash3(sx, sy, 9973);
-      default: return (BAYER2[m(sy, 2)][m(sx, 2)] + 0.5) / 4;
+      default: return (BAYER2[posMod(sy, 2)][posMod(sx, 2)] + 0.5) / 4;
     }
   }
 
   // =================================================================== A4 Pontilhado (dither brush)
   var dither = {};
   function rgbObj(hexStr) { var c = parseHex(hexStr) || [0, 0, 0]; return { r: c[0], g: c[1], b: c[2], a: 1 }; }
-  function ditherPixel(x, y, px, alpha, o) {
+  function ditherConfig(o) {
     var inv = secondaryClick(o && o.event);
-    var dens = (G.BarItems.cpmplus_art_dither_density ? G.BarItems.cpmplus_art_dither_density.get() : 50) / 100;
-    var shift = G.BarItems.cpmplus_art_dither_shift ? G.BarItems.cpmplus_art_dither_shift.get() : 0;
-    var on = ditherThreshold(opt('dither.pattern', 'bayer2'), x, y, shift) < dens - 1e-9;
-    if (inv) on = !on;
+    return {
+      inv: inv, pattern: opt('dither.pattern', 'bayer2'), holes: opt('dither.holes', 'keep') === 'second',
+      dens: (G.BarItems.cpmplus_art_dither_density ? G.BarItems.cpmplus_art_dither_density.get() : 50) / 100,
+      shift: G.BarItems.cpmplus_art_dither_shift ? G.BarItems.cpmplus_art_dither_shift.get() : 0,
+      c1: rgbObj(G.ColorPanel.get(inv)), c2: rgbObj(G.ColorPanel.get(!inv))
+    };
+  }
+  function ditherPixel(x, y, px, alpha, o) {
+    var cfg = stroke.dither || (stroke.dither = ditherConfig(o));
+    var on = ditherThreshold(cfg.pattern, x, y, cfg.shift) < cfg.dens - 1e-9;
+    if (cfg.inv) on = !on;
     var col;
-    if (on) col = o && o.color ? { r: o.color.r, g: o.color.g, b: o.color.b, a: 1 } : rgbObj(G.ColorPanel.get(inv));
-    else if (opt('dither.holes', 'keep') === 'second') col = rgbObj(G.ColorPanel.get(!inv));
+    if (on) col = o && o.color ? { r: o.color.r, g: o.color.g, b: o.color.b, a: 1 } : { r: cfg.c1.r, g: cfg.c1.g, b: cfg.c1.b, a: 1 };
+    else if (cfg.holes) col = { r: cfg.c2.r, g: cfg.c2.g, b: cfg.c2.b, a: 1 };
     else return px;
     if (G.Painter.lock_alpha && px.a <= 0) return px;
     var rec = strokeRecord(x, y, px, true), w = clamp(alpha * (o && o.opacity !== undefined ? o.opacity : 1), 0, 1);
     if (w <= rec.w + 1e-6) return px;
-    rec.w = w;
+    recW(w);
     var res = G.Painter.combineColors({ r: rec.r, g: rec.g, b: rec.b, a: rec.a }, col, w);
     if (G.Painter.lock_alpha) res.a = rec.a;
     return res;
   }
   function installDither() {
-    var b = brushBase();
+    var b = spaced(brushBase());
     b.onStrokeStart = function (o) { beginStroke(o); };
     b.changePixel = function (x, y, px, alpha, o) { return ditherPixel(x, y, px, alpha, o); };
     dither.tool = makeTool('cpmplus_art_dither', 'cpmplus.art.dither', 'apps', b);
@@ -1091,19 +1171,26 @@
       default: return hueShade(rgb, dir, amount * (0.35 + 0.65 * r3) * 0.6);
     }
   }
+  function noiseConfig() {
+    return {
+      mode: opt('noise.mode', 'light'),
+      amount: (G.BarItems.cpmplus_art_noise_amount ? G.BarItems.cpmplus_art_noise_amount.get() : 25) / 100,
+      cover: (G.BarItems.cpmplus_art_noise_cover ? G.BarItems.cpmplus_art_noise_cover.get() : 60) / 100,
+      c1: rgbObj(G.ColorPanel.get(false)), c2: rgbObj(G.ColorPanel.get(true))
+    };
+  }
   function noisePixel(x, y, px, alpha, o) {
-    var mode = opt('noise.mode', 'light');
+    var cfg = stroke.noise || (stroke.noise = noiseConfig()), mode = cfg.mode;
     if (mode !== 'mix' && px.a <= 0) return px;
     if (mode === 'mix' && G.Painter.lock_alpha && px.a <= 0) return px;
     var rec = strokeRecord(x, y, px, true), w = clamp(alpha * (o && o.opacity !== undefined ? o.opacity : 1), 0, 1);
     if (w <= rec.w + 1e-6) return px;
-    rec.w = w;
-    var amount = (G.BarItems.cpmplus_art_noise_amount ? G.BarItems.cpmplus_art_noise_amount.get() : 25) / 100;
-    var cover = (G.BarItems.cpmplus_art_noise_cover ? G.BarItems.cpmplus_art_noise_cover.get() : 60) / 100;
+    recW(w);
+    var amount = cfg.amount, cover = cfg.cover;
     var s = stroke.seed, r1 = hash3(x, y, s), r2 = hash3(x, y, s + 7), r3 = hash3(x, y, s + 13);
     if (mode === 'mix') {
       if (r1 >= cover) return px;
-      var c = rgbObj(G.ColorPanel.get(r2 >= 0.5));
+      var cc = r2 >= 0.5 ? cfg.c2 : cfg.c1, c = { r: cc.r, g: cc.g, b: cc.b, a: 1 };
       var res = G.Painter.combineColors({ r: rec.r, g: rec.g, b: rec.b, a: rec.a }, c, w);
       if (G.Painter.lock_alpha) res.a = rec.a;
       return res;
@@ -1114,7 +1201,7 @@
     return finish(px, rec, target, w);
   }
   function installNoise() {
-    var b = brushBase();
+    var b = spaced(brushBase());
     b.onStrokeStart = function (o) { beginStroke(o); };
     b.changePixel = function (x, y, px, alpha, o) { return noisePixel(x, y, px, alpha, o); };
     noise.tool = makeTool('cpmplus_art_noise', 'cpmplus.art.noise', 'grain', b);

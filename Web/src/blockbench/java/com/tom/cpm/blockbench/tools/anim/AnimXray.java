@@ -84,13 +84,26 @@ public final class AnimXray {
 	// ------------------------------------------------------------------ analysis (read only)
 
 	public static List<Row> analyse(Animation a) {
+		return analyse(a, true);
+	}
+
+	/**
+	 * CPM+ (beta42): children = false leaves Row.childKeys false without looking at the parts inside each root (what
+	 * the export check needs: replaces / breaksLook). Walking every part of a 7,700 part model for each of its 147
+	 * animations took half a second of every export.
+	 */
+	public static List<Row> analyse(Animation a, boolean children) {
 		List<Row> out = new ArrayList<>();
 		if (a == null)return out;
-		for (Group g : AnimxUtil.vanillaRoots())out.add(analyse(a, g));
+		for (Group g : AnimxUtil.vanillaRoots())out.add(analyse(a, g, children));
 		return out;
 	}
 
 	public static Row analyse(Animation a, Group g) {
+		return analyse(a, g, true);
+	}
+
+	private static Row analyse(Animation a, Group g, boolean children) {
 		Row r = new Row(g);
 		BoneAnimator ba = AnimxUtil.animatorOf(a, g);
 		r.rot = AnimxUtil.hasKeys(ba, AnimxUtil.ROT);
@@ -99,7 +112,7 @@ public final class AnimXray {
 		r.additive = a.additive;
 		r.dva = g.disableVanillaAnim;
 		r.posLocked = !a.additive && r.rot && !r.pos && isLimb(g);
-		for (Group d : AnimxUtil.descendants(g)) {
+		if (children)for (Group d : AnimxUtil.descendants(g)) {
 			BoneAnimator cb = AnimxUtil.animatorOf(a, d);
 			if (cb == null)continue;
 			for (String ch : AnimxUtil.ALL) {

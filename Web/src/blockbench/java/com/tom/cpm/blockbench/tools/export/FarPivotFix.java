@@ -84,7 +84,7 @@ public final class FarPivotFix {
 			for (Group k : kids)far |= far(org.get(k), org.get(g));
 			if (!far)continue;
 			boolean ok = true;
-			for (Group k : kids)ok &= !far(org.get(k), po) && !copies(k) && !kept.absolute.contains(sid(k));
+			for (Group k : kids)ok &= !far(org.get(k), po) && !copies(k, kept) && !kept.absolute.contains(sid(k));
 			if (!ok)continue;
 			org.put(g, Arrays.copyOf(po, 3));// (GWT has no array clone())
 			p.moves.put(g, Arrays.copyOf(po, 3));
@@ -147,16 +147,22 @@ public final class FarPivotFix {
 		}
 		GroupData gd = g.getData();
 		Vec3f rs = gd.getRenderScale();
-		if (gd.getItemRenderer() != null || (rs != null && (rs.x != 1 || rs.y != 1 || rs.z != 1)) || copies(g))return false;
+		if (gd.getItemRenderer() != null || (rs != null && (rs.x != 1 || rs.y != 1 || rs.z != 1)) || copies(g, kept))return false;
 		if (kept.turned.contains(sid(g)) || kept.absolute.contains(sid(g)))return false;
 		return W4RigNatives.animsWithKeys(g.uuid, new String[] {"rotation", "scale"}).length == 0;
 	}
 
 	/** g copies another part's transform, or another part copies g's */
-	private static boolean copies(Group g) {
+	private static boolean copies(Group g, Kept kept) {
 		if (g.copyTransform != null && !g.copyTransform.isEmpty())return true;
-		for (Group o : Group.all)if (o.copyTransform != null && o.copyTransform.contains(g.uuid))return true;
-		return false;
+		// beta42: every part's copyTransform joined once per check (the loop over all parts for each part: 0.2 s on a
+		// 7,700 part model); a uuid has no line break, so a match is inside one of them, as before
+		if (kept.copyAll == null) {
+			StringBuilder b = new StringBuilder();
+			for (Group o : Group.all)if (o.copyTransform != null && !o.copyTransform.isEmpty())b.append(o.copyTransform).append('\n');
+			kept.copyAll = b.toString();
+		}
+		return g.uuid != null && kept.copyAll.contains(g.uuid);
 	}
 
 	private static long sid(Group g) {
@@ -168,6 +174,8 @@ public final class FarPivotFix {
 		final Set<Long> turned = new HashSet<>();
 		/** in a kept animation that is not additive (absolute positions) */
 		final Set<Long> absolute = new HashSet<>();
+		/** every part's copyTransform, one per line (copies) */
+		String copyAll;
 	}
 
 	/** the storeIDs the CPM animations kept raw on import touch (ProjectData 'anims', the .cpmproject animation JSON) */

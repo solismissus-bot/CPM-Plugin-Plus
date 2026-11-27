@@ -156,9 +156,16 @@
   }
   /** the 8 corners (model space) of a cube as you see it: inflate, the cube's rotation and its groups' rotations */
   function cubeCorners(c) {
-    var inf = c.inflate || 0, lo = [], hi = [], out = [];
+    var inf = c.inflate || 0, lo = [], hi = [], out = [], chain = [];
     for (var i = 0; i < 3; i++) { lo.push(Math.min(c.from[i], c.to[i]) - inf); hi.push(Math.max(c.from[i], c.to[i]) + inf); }
-    for (var k = 0; k < 8; k++) out.push(toModelSpace(V3(k & 1 ? hi[0] : lo[0], k & 2 ? hi[1] : lo[1], k & 4 ? hi[2] : lo[2]), c, true));
+    // beta42: the rotations of the cube and its groups once for the 8 corners (toModelSpace made them again for every
+    // corner: the CPM+ panel's selection size took 70 ms with 7,700 cubes selected). The same steps, in the same order.
+    for (var n = c; n && n !== 'root'; n = n.parent) { var q = nodeQuat(n); if (q) chain.push([q, V3(n.origin[0], n.origin[1], n.origin[2])]); }
+    for (var k = 0; k < 8; k++) {
+      var v = V3(k & 1 ? hi[0] : lo[0], k & 2 ? hi[1] : lo[1], k & 4 ? hi[2] : lo[2]);
+      for (var j = 0; j < chain.length; j++) v.sub(chain[j][1]).applyQuaternion(chain[j][0]).add(chain[j][1]);
+      out.push(v);
+    }
     return out;
   }
   /** box (model space) of a cube as you see it (computed from its data: exact, never a stale mesh) */

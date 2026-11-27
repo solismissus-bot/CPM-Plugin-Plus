@@ -584,7 +584,7 @@
   function targetFor(tex) {
     for (var i = 0; i < S.targets.length; i++) if (S.targets[i].tex === tex) return S.targets[i];
     var src = L.textureCanvasInfo(tex); if (!src || !src.canvas || !src.ctx) return null;
-    var tg = { tex: tex, src: src, ctx: src.ctx, w: 0, h: 0, off: [0, 0], orig: new Uint8ClampedArray(4), img: new ImageData(1, 1), rec: new Map(), dirty: null, sides: [], area: null, virtual: false, pixel: pixelFor(tex, src.canvas.width) };
+    var tg = { tex: tex, src: src, ctx: src.ctx, w: 0, h: 0, off: [0, 0], orig: new Uint8ClampedArray(4), img: new ImageData(1, 1), rec: recStore(), dirty: null, sides: [], area: null, virtual: false, pixel: pixelFor(tex, src.canvas.width) };
     S.targets.push(tg);
     return tg;
   }
@@ -622,7 +622,7 @@
   function virtualTarget(w, h, fill, pixel) {
     var img = new ImageData(w, h);
     for (var y = 0; y < h; y++) for (var x = 0; x < w; x++) { var c = fill(x, y), i = (y * w + x) * 4; img.data[i] = c[0]; img.data[i + 1] = c[1]; img.data[i + 2] = c[2]; img.data[i + 3] = c.length > 3 ? c[3] : 255; }
-    return { tex: null, src: null, ctx: null, w: w, h: h, off: [0, 0], orig: new Uint8ClampedArray(img.data), img: img, rec: new Map(), dirty: null, sides: [], area: null, virtual: true, pixel: pixel !== false };
+    return { tex: null, src: null, ctx: null, w: w, h: h, off: [0, 0], orig: new Uint8ClampedArray(img.data), img: img, rec: recStore(), dirty: null, sides: [], area: null, virtual: true, pixel: pixel !== false };
   }
   /**
    * a texture layer can grow while painting (Blockbench expands it under the brush, the offset changes): the window is
@@ -645,6 +645,25 @@
   }
   function idx(x, y) { return (y - T.off[1]) * T.w + (x - T.off[0]); }
   function keyOf(x, y) { return y * 65536 + x; }
+  /**
+   * beta42: what the stroke painted per pixel (weight, priority, path) in 64 x 64 tiles of typed arrays, instead of a
+   * Map entry and an object per pixel (a 1024 px pattern brush made a million of them per dab). The same values.
+   */
+  function recStore() { return { tiles: new Map(), key: null, tile: null }; }
+  function recTile(m, x, y, make) {
+    var tx = Math.floor(x / 64), ty = Math.floor(y / 64), key = (ty + 32768) * 65536 + (tx + 32768);
+    if (key === m.key) return m.tile;
+    var t = m.tiles.get(key);
+    if (!t) {
+      if (!make) return null;
+      t = { has: new Uint8Array(4096), w: new Float64Array(4096), pr: new Int8Array(4096), side: new Int32Array(4096) };
+      m.tiles.set(key, t);
+    }
+    m.key = key; m.tile = t;
+    return t;
+  }
+  function recIdx(x, y) { return (y - Math.floor(y / 64) * 64) * 64 + (x - Math.floor(x / 64) * 64); }
+  function recHas(x, y) { var t = recTile(T.rec, x, y, false); return !!(t && t.has[recIdx(x, y)]); }
   function mark(x, y) {
     var cx = x - T.off[0], cy = y - T.off[1], d = T.dirty;
     if (!d) T.dirty = { x0: cx, y0: cy, x1: cx, y1: cy };
@@ -667,9 +686,9 @@
   function paint(x, y, alpha, rgb, blend, pr, weight, side) {
     x = Math.round(x); y = Math.round(y);
     if (alpha <= 0.004 || !allowed(x, y)) return;
-    var key = keyOf(x, y), r = T.rec.get(key), w = weight === undefined ? alpha : weight;
+    var t = recTile(T.rec, x, y, false), ri = recIdx(x, y), w = weight === undefined ? alpha : weight;
     pr = pr || 2;
-    if (r && (r.pr > pr || (r.pr === pr && w < r.w - 1e-6))) return;
+    if (t && t.has[ri] && (t.pr[ri] > pr || (t.pr[ri] === pr && w < t.w[ri] - 1e-6))) return;
     var i = idx(x, y) * 4, o = T.orig, base = { r: o[i], g: o[i + 1], b: o[i + 2], a: o[i + 3] / 255 }, lock = lockAlpha();
     if (lock && base.a <= 0) return;
     var src;
@@ -681,7 +700,8 @@
     } else if (blend === 'paint' && base.a > 0) {
       src = lerp3(rgb, [base.r, base.g, base.b], 0.15);
     } else src = rgb;
-    T.rec.set(key, { w: w, pr: pr, side: side === undefined ? -1 : side });
+    if (!t) t = recTile(T.rec, x, y, true);
+    t.has[ri] = 1; t.w[ri] = w; t.pr[ri] = pr; t.side[ri] = side === undefined ? -1 : side;
     var out = G.Painter.combineColors(base, { r: byte(src[0]), g: byte(src[1]), b: byte(src[2]), a: 1 }, clamp(alpha, 0, 1)), d = T.img.data;
     d[i] = byte(out.r); d[i + 1] = byte(out.g); d[i + 2] = byte(out.b);
     d[i + 3] = lock ? o[i + 3] : Math.round(clamp(out.a, 0, 1) * 255);
@@ -689,8 +709,8 @@
   }
   /** puts a pixel back as it was when the stroke started (pixel-perfect corners, end taper) */
   function restore(x, y) {
-    var key = keyOf(x, y); if (!T.rec.has(key)) return;
-    T.rec.delete(key);
+    var t = recTile(T.rec, x, y, false), ri = recIdx(x, y); if (!t || !t.has[ri]) return;
+    t.has[ri] = 0;
     var i = idx(x, y) * 4, d = T.img.data, o = T.orig;
     d[i] = o[i]; d[i + 1] = o[i + 1]; d[i + 2] = o[i + 2]; d[i + 3] = o[i + 3];
     mark(x, y);
@@ -1022,7 +1042,7 @@
     x = Math.round(x); y = Math.round(y);
     var H = side.pp || (side.pp = []), last = H[H.length - 1];
     if (last && last[0] === x && last[1] === y) return;
-    var had = T.rec.has(keyOf(x, y));
+    var had = recHas(x, y);
     paint(x, y, S.opacity, col, 'normal', 2, 1, side.idx);
     H.push([x, y, had]);
     if (H.length >= 3) {
@@ -1319,7 +1339,8 @@
       if (!changed) return;
       var tips = P0.map(function (q) { return tip(q.x, q.y, q.s); });
       cand.forEach(function (c, key) {
-        var r = T.rec.get(key); if (!r || r.side !== side.idx) return;
+        var rt = recTile(T.rec, c[0], c[1], false), ri = recIdx(c[0], c[1]);
+        if (!rt || !rt.has[ri] || rt.side[ri] !== side.idx) return;
         for (var j = 0; j < tips.length; j++) {
           var T0 = tips[j]; if (Math.abs(T0.cx - c[0]) > T0.rmax + 1 || Math.abs(T0.cy - c[1]) > T0.rmax + 1) continue;
           if (tipAt(T0, c[0], c[1]) >= 0) return;
@@ -1348,16 +1369,35 @@
     // that wet / outline brushes read)
     ensure(T, Math.min(x, side.last[0]) - reach - 4, Math.min(y, side.last[1]) - reach - 4, Math.max(x, side.last[0]) + reach + 4, Math.max(y, side.last[1]) + reach + 4);
     advance(side, x, y);
+    // beta42: the families that paint the whole brush on every call (Blockbench calls once per pixel of the stroke:
+    // a 1024 px pattern brush redid a million pixels per pixel moved) space their dabs above 40 px like Blockbench's
+    // own brush (size / 12); at 40 px and below every call paints, as before
+    if (FOOT[q.fam] && size > 40) {
+      // the end of the stroke paints the last point skipped (the stroke reaches where the mouse stopped)
+      if (side.footNext !== undefined && side.arc < side.footNext) { side.footLast = { x: x, y: y, size: size, area: T.area }; flush(); return; }
+      side.footNext = side.arc + size / 12; side.footLast = null;
+    }
     try { FAM[q.fam](q, side, x, y, size); } catch (e) { L.warn('brush ' + p.id + ' failed', e); }
     flush();
   }
+  function footEnd(q) {
+    if (!FOOT[q.fam]) return;
+    T.sides.forEach(function (side) {
+      var f = side.footLast; if (!f) return;
+      side.footLast = null;
+      var keep = T.area; T.area = f.area;
+      try { FAM[q.fam](q, side, f.x, f.y, f.size); } catch (e) { L.warn('brush end failed', e); }
+      T.area = keep;
+    });
+  }
+  var FOOT = { pen: 1, grain: 1, outline: 1, mix: 1, softdither: 1, water: 1, glow: 1, blush: 1, pattern: 1 };
   function end() {
     if (S) {
       var p = preset();
       S.targets.forEach(function (tg) {
         T = tg; syncTarget(tg);
         var q = modeOf(p);
-        try { if (q === p) endStroke(p); else refade(q); } catch (e) { L.warn('brush end failed', e); }
+        try { footEnd(q); if (q === p) endStroke(p); else refade(q); } catch (e) { L.warn('brush end failed', e); }
         flush();
       });
     }

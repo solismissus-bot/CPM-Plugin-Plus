@@ -29,6 +29,14 @@ public interface ProjectWriter {
 		});
 	}
 
+	/**
+	 * CPM+ (beta42, plugin build): an output that takes the whole text of a JSON file at once (the web project file
+	 * turns it into bytes with the browser's encoder). false = it can't: write it as bytes.
+	 */
+	public interface TextSink {
+		boolean writeText(String text) throws IOException;
+	}
+
 	void clearFolder(String path);
 	void delete(String string);
 
@@ -50,6 +58,15 @@ public interface ProjectWriter {
 		@Override
 		public JsonMap getJson(String path) {
 			return queueSave(path, JsonMapImpl::new, (data, out) -> {
+				// CPM+ (beta42): the same text, handed over whole (no char-by-char copy into a Java byte[])
+				if(out instanceof TextSink) {
+					String text = COMPACT_GSON.toJson(data.asMap());
+					if(((TextSink) out).writeText(text))return;
+					try(OutputStreamWriter os = new OutputStreamWriter(out)) {
+						os.write(text);
+					}
+					return;
+				}
 				try(OutputStreamWriter os = new OutputStreamWriter(out)) {
 					COMPACT_GSON.toJson(data.asMap(), os);
 				}

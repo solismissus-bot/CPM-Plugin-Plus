@@ -56,6 +56,15 @@ public class Texture {
 	public native Texture updateSource(String dataUrl);
 	public native String getDataURL();
 	public native String getBase64();
+
+	/**
+	 * CPM+ (beta43): the texture's PNG as it is now. After a paint stroke the plugin makes the PNG on the side
+	 * (model_perf.js); getDataURL finishes it first. A texture that is a file keeps its path (as source did).
+	 */
+	@JsOverlay
+	public final String freshSource() {
+		return internal ? getDataURL() : source;
+	}
 	public native Texture select();
 	public native int getUVWidth();
 	public native int getUVHeight();

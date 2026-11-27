@@ -32,6 +32,25 @@ public final class ByteArrays {
 		return new Uint8Array(b);
 	}-*/;
 
+	/**
+	 * CPM+ (beta42): an output that also takes a whole Uint8Array at once (a project file entry: no Java byte[] in
+	 * between, a byte[] is a plain JS array in GWT and the 125 MB of JSON of a big project took seconds to copy)
+	 */
+	public interface RawSink {
+		void writeRaw(Object uint8Array) throws IOException;
+	}
+
+	/**
+	 * CPM+ (beta42): UTF-8 bytes of a text as a Uint8Array (TextEncoder), the same bytes as
+	 * String.getBytes(UTF_8); null when that can't be promised (no TextEncoder, a lone surrogate: Java writes those
+	 * differently) - then write it the old way.
+	 */
+	public static native Object utf8OrNull(String s)/*-{
+		if (typeof TextEncoder === 'undefined') return null;
+		if (typeof s.isWellFormed === 'function' ? !s.isWellFormed() : /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(^|[^\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(s)) return null;
+		return new TextEncoder().encode(s);
+	}-*/;
+
 	/** the 8 bytes after the PNG signature: IHDR bit depth (byte 24) and colour type (byte 25), -1 when too short */
 	public static native int byteAt(Object u8, int i)/*-{
 		return (u8 && i < u8.length) ? (u8[i] & 0xff) : -1;

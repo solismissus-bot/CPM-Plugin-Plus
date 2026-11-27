@@ -108,11 +108,11 @@ public final class W0cExportcoreInstall {
 	 */
 	static void checkStoreIds(ExportHooks.ExportContext ctx) {
 		Set<Long> kept = new HashSet<>();
-		Map<Double, List<ModelElement>> byD = new LinkedHashMap<>();
+		Map<Long, List<ModelElement>> byD = new LinkedHashMap<>();// beta42: not Double keys (see IdUtil.sameDouble)
 		Editor.walkElements(ctx.editor.elements, e -> {
 			if(!IdUtil.hasStoreId(e) || e.storeID == 0)return;
 			if(!kept.add(e.storeID))return;// a duplicate: StoreIDGen gives it a new id
-			byD.computeIfAbsent((double) e.storeID, k -> new ArrayList<>()).add(e);
+			byD.computeIfAbsent(IdUtil.sameDouble(e.storeID), k -> new ArrayList<>()).add(e);
 		});
 		List<String> names = new ArrayList<>();
 		Set<Long> renumbered = new HashSet<>();

@@ -67,6 +67,7 @@ import elemental2.dom.HTMLCanvasElement;
 import elemental2.dom.ImageData;
 import elemental2.promise.Promise;
 import jsinterop.base.Js;
+import jsinterop.base.JsPropertyMap;
 
 public class BlockbenchImport {
 	private Map<TextureSheetType, Texture> textures = new HashMap<>();
@@ -511,19 +512,33 @@ public class BlockbenchImport {
 			Group g = me2group.get(me);
 			if(g == null)continue;
 			boolean root = me.type == ElementType.ROOT_PART;
-			boolean anyPos = fr.stream().anyMatch(f -> f.hasPosChanges(me));
-			boolean anyRot = fr.stream().anyMatch(f -> f.hasRotChanges(me));
-			boolean anyScl = !root && fr.stream().anyMatch(f -> f.hasScaleChanges(me));
-			boolean anyCol = !root && (me.recolor || !me.texture) && fr.stream().anyMatch(f -> f.hasColorChanges(me));
-			boolean anyVis = !root && fr.stream().anyMatch(f -> f.hasVisChanges(me));
+			// CPM+ (beta43): the element's data in every frame, looked up once (the 5 change tests and the 13 channel
+			// arrays below each did one HashMap lookup per frame: a third of the animation import time)
+			FrameData[] fd = new FrameData[n];
+			boolean anyPos = false, anyRot = false, anyScl = false, anyCol = false, anyVis = false;
+			for (int k = 0; k < n; k++) {
+				FrameData d = fr.get(k).getComponents().get(me);
+				fd[k] = d;
+				if(d == null)continue;
+				anyPos |= d.hasPosChanges();
+				anyRot |= d.hasRotChanges();
+				anyScl |= d.hasScaleChanges();
+				anyCol |= d.hasColorChanges();
+				anyVis |= d.hasVisChanges();
+			}
+			anyScl &= !root;
+			anyCol &= !root && (me.recolor || !me.texture);
+			anyVis &= !root;
 			if(!anyPos && !anyRot && !anyScl && !anyCol && !anyVis)continue;
 
 			BoneAnimator be = new BoneAnimator(g.uuid, a, g.name);// CPM+ (G7): the part name travels with the keys (BB 5 '_name')
 			a.animators.set(g.uuid, be);
 
 			float[][] v = new float[InterpolatorChannel.VALUES.length][];
+			float[] raw = new float[n];
 			for (InterpolatorChannel channel : InterpolatorChannel.VALUES) {
-				float[] raw = AnimFrame.toArray(ea, me, channel);
+				// = AnimFrame.toArray(ea, me, channel), from the data looked up above
+				for (int k = 0; k < n; k++)raw[k] = fd[k] == null ? (ea.add ? channel.defaultValue : me.part(channel)) : fd[k].part(channel);
 				// NO_INTERPOLATE does not unwrap rotations in CPM either
 				DoubleUnaryOperator setup = it == InterpolatorType.NO_INTERPOLATE ? (d -> d) : channel.createInterpolatorSetup();
 				float[] out = new float[nKeys];
@@ -585,7 +600,7 @@ public class BlockbenchImport {
 			if(anyVis) {
 				Boolean prev = null;
 				for (int k = 0; k < n; k++) {
-					FrameData dt = fr.get(k).getComponents().get(me);
+					FrameData dt = fd[k];
 					// deterministic fallback (old code read the live render state)
 					boolean vis = dt == null ? !me.hidden : dt.isVisible();
 					if(prev == null || prev.booleanValue() != vis) {
@@ -611,11 +626,76 @@ public class BlockbenchImport {
 		return bi.convertAnim(ea);
 	}
 
+	/** CPM+ (beta43): keyframe templates of this import, see fastKey */
+	private final Object keyTpl = JsPropertyMap.of();
+
 	// CPM+ : create a keyframe at an exact (unsnapped) time with the given interpolation
-	private static Keyframe makeKey(BoneAnimator be, float time, String channel, String interp) {
+	private Keyframe makeKey(BoneAnimator be, float time, String channel, String interp) {
+		Keyframe kf = fastKey(keyTpl, be, time, channel, interp);
 		// CPM+ : batched creation without Blockbench's per-key side effects (freeze on import, BB #3287)
-		return be.addKeyframeFast(time, channel, interp);
+		return kf != null ? kf : be.addKeyframeFast(time, channel, interp);
 	}
+
+	/**
+	 * CPM+ (beta43): a big project makes ~500k keyframes on import, and Blockbench's constructor runs ~20 Property
+	 * resets / merges and guid() for each one (2.6 us: 1.4 s, 5 s on a weak CPU). The first key of each channel /
+	 * interpolation of this import is made by the constructor and kept aside (never shown); the others copy its fields
+	 * (arrays copied) and get their own uuid (its random prefix + a counter). A template with a field that is not a
+	 * plain value or an array of plain values is not used: null, and the caller uses addKeyframeFast.
+	 */
+	private static native Keyframe fastKey(Object tpl, Object be, double time, String channel, String interp)/*-{
+		try {
+			var arr = be[channel];
+			if (!arr || typeof arr.push !== 'function') return null;
+			var id = channel + '|' + interp, t = tpl[id];
+			if (t === undefined) {
+				t = null;
+				var plain = function (o, skip) {
+					var ks = Object.keys(o);
+					for (var i = 0; i < ks.length; i++) {
+						var v = o[ks[i]];
+						if (skip[ks[i]] || v === null || (typeof v !== 'object' && typeof v !== 'function')) continue;
+						if (!Array.isArray(v)) return null;
+						for (var j = 0; j < v.length; j++) if (v[j] !== null && (typeof v[j] === 'object' || typeof v[j] === 'function')) return null;
+					}
+					return ks;
+				};
+				var data = { channel: channel, time: 0 };
+				if (interp != null) data.interpolation = interp;
+				var src = new $wnd.Keyframe(data, null, be), dp = src.data_points && src.data_points.length === 1 ? src.data_points[0] : null;
+				var ks = dp && src.animator === be && dp.keyframe === src ? plain(src, { animator: 1, data_points: 1 }) : null;
+				var dks = ks ? plain(dp, { keyframe: 1 }) : null;
+				if (dks) {
+					t = { src: src, dp: dp, ks: ks, dks: dks, kp: Object.getPrototypeOf(src), dpp: Object.getPrototypeOf(dp) };
+					if (tpl.$p === undefined) { tpl.$p = String(src.uuid).substring(0, 24); tpl.$n = Math.floor(Math.random() * 0xffffffffff); }
+				}
+				tpl[id] = t;
+			}
+			if (!t || tpl.$p.length !== 24) return null;
+			var h = (tpl.$n++).toString(16), uuid = tpl.$p + '000000000000'.substring(h.length) + h;
+			var o = Object.create(t.kp), d = Object.create(t.dpp), s = t.src, sd = t.dp, k, v, i;
+			for (i = 0; i < t.ks.length; i++) {
+				k = t.ks[i]; v = s[k];
+				if (k === 'animator') v = be;
+				else if (k === 'data_points') v = [d];
+				else if (k === 'uuid') v = uuid;
+				else if (k === 'time') v = time;
+				else if (v !== null && typeof v === 'object') v = v.slice();
+				o[k] = v;
+			}
+			for (i = 0; i < t.dks.length; i++) {
+				k = t.dks[i]; v = sd[k];
+				if (k === 'keyframe') v = o;
+				else if (v !== null && typeof v === 'object') v = v.slice();
+				d[k] = v;
+			}
+			if (interp != null) o.interpolation = interp;
+			arr.push(o);
+			return o;
+		} catch (e) {
+			return null;
+		}
+	}-*/;
 
 	private static int clampColor(float v) {
 		int c = Math.round(v);
