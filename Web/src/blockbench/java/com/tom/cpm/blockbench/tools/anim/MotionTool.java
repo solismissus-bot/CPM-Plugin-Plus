@@ -336,10 +336,9 @@ public final class MotionTool {
 		if (p.spec.preset.isSpin()) {
 			double step = MotionPresets.spinExportStep(p.spec.length, p.spec.fps, p.spec.cycles);
 			if (step > MotionPresets.SPIN_MAX_STEP + 1e-9) {
-				List<Integer> allowed = p.target != null ? AnimGenBB.allowedSnappings(p.target) : MotionPresets.spinSnappings(p.spec.length, p.spec.cycles);
-				List<Integer> ok = new ArrayList<>();
-				for (Integer s : allowed)if (s != null && (p.target == null || AnimGenBB.framesOk(p.target, s, p.spec.length)))ok.add(s);
-				int fix = MotionPresets.pickSnapping(p.spec.length, p.spec.cycles, p.spec.fps, ok);
+				// CPM+ : an existing animation predicts its export only for the values the spin allows (SpinGuard)
+				int fix = p.target != null ? SpinGuard.smallestFix(p.target, p.spec.length, p.spec.cycles, p.spec.fps, null)
+						: MotionPresets.pickSnapping(p.spec.length, p.spec.cycles, p.spec.fps, MotionPresets.spinSnappings(p.spec.length, p.spec.cycles));
 				String msg = SpinGuard.dialogWarning(p.part.name, step, fix);
 				String[] btn = fix > 0 ? new String[] {AnimGenBB.trf("cpmplus.w3animgen.spin.fixButton", String.valueOf(fix)), "cpmplus.w0binfra.btn.continueAnyway", "cpmplus.w0binfra.btn.cancel"}
 						: new String[] {"cpmplus.w0binfra.btn.continueAnyway", "cpmplus.w0binfra.btn.cancel"};

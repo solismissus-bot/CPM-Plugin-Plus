@@ -1389,11 +1389,15 @@
     return [C[0].x * w0 + C[1].x * w1 + C[2].x * w2 + C[3].x * w3, C[0].y * w0 + C[1].y * w1 + C[2].y * w2 + C[3].y * w3, C[0].z * w0 + C[1].z * w1 + C[2].z * w2 + C[3].z * w3];
   }
   /**
-   * The texels of the cubes' faces in 3D (rest pose): {tex: {uuid: {tex, map: Map(idx -> {x, y, uses: [{p, n, edge, cube}]})}},
-   * boxes: [{cube, inv, bmin, bmax, aabb}], ymin, ymax}. edge bits: 1 top border, 2 bottom border, 4 side border.
+   * The faces of the cubes in 3D (rest pose) with their texels counted, not listed (beta41: one object per texel use
+   * took gigabytes on a 7,727-cube model with a 1955x8192 skin and Blockbench's page crashed). A face's texels are its
+   * rows x cols (the pixel centres strictly inside its UV rectangle); use number = face.first + row * cols + col, in the
+   * order the uses were listed before (cube, face, row, column), so every sum is made in the same order as before.
+   * {byTex: {uuid: {tex, th, faces, pixels}}, faces, boxes: [{cube, inv, bmin, bmax, amin, amax}], ymin, ymax, uses};
+   * face: {cube, tex, C, n, x1, y1, W, H, minx, maxx, miny, maxy, rows, cols, first}.
    */
-  function collectTexels(cubes) {
-    var T = G.THREE, FO = faceOrder(), tex = {}, boxes = [], ymin = Infinity, ymax = -Infinity;
+  function collectFaces(cubes) {
+    var T = G.THREE, FO = faceOrder(), byTex = {}, faces = [], boxes = [], ymin = Infinity, ymax = -Infinity, uses = 0;
     cubes.forEach(function (cube) {
       if (!cube.mesh || !cube.mesh.geometry || !cube.mesh.geometry.attributes || !cube.mesh.geometry.attributes.position) return;
       var pos = cube.mesh.geometry.attributes.position.array, M = restMatrix(cube), o = cube.origin, inf = cube.inflate || 0;
@@ -1419,28 +1423,47 @@
         while (r > 0) { var a0 = perm[0]; perm[0] = perm[2]; perm[2] = perm[3]; perm[3] = perm[1]; perm[1] = a0; r -= 90; }
         var C = []; for (var q = 0; q < 4; q++) C[perm[q]] = V[q];
         var nv = new T.Vector3().fromArray(FACE_NORMAL[fkey]).applyMatrix3(rot).normalize(), n = [nv.x, nv.y, nv.z];
-        var entry = tex[t3.uuid] || (tex[t3.uuid] = { tex: t3, map: new Map() });
+        var entry = byTex[t3.uuid] || (byTex[t3.uuid] = { tex: t3, th: t3.display_height, faces: [], pixels: 0, mark: null });
         var minx = Math.min(x1, x2), maxx = Math.max(x1, x2), miny = Math.min(y1, y2), maxy = Math.max(y1, y2), W = x2 - x1, H = y2 - y1;
-        for (var py = Math.max(0, Math.floor(miny)); py < Math.min(t3.display_height, Math.ceil(maxy)); py++) {
-          var cy = py + 0.5; if (cy <= miny + 1e-9 || cy >= maxy - 1e-9) continue;
-          for (var px = Math.max(0, Math.floor(minx)); px < Math.min(t3.width, Math.ceil(maxx)); px++) {
-            var cx = px + 0.5; if (cx <= minx + 1e-9 || cx >= maxx - 1e-9) continue;
-            var aa = (cx - x1) / W, bb2 = (cy - y1) / H, P = bilerp(C, aa, bb2), edge = 0;
-            [[1, 0], [-1, 0], [0, 1], [0, -1]].forEach(function (d) {
-              var ncx = cx + d[0], ncy = cy + d[1];
-              if (ncx > minx && ncx < maxx && ncy > miny && ncy < maxy) return;
-              var Pn = bilerp(C, aa + d[0] / W, bb2 + d[1] / H), dx = Pn[0] - P[0], dy = Pn[1] - P[1], dz = Pn[2] - P[2], len = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1;
-              edge |= dy > 0.5 * len ? 1 : dy < -0.5 * len ? 2 : 4;
-            });
-            var idx = py * t3.width + px, e = entry.map.get(idx);
-            if (!e) { e = { x: px, y: py, uses: [] }; entry.map.set(idx, e); }
-            e.uses.push({ p: P, n: n, edge: edge, cube: cube });
-            if (P[1] < ymin) ymin = P[1]; if (P[1] > ymax) ymax = P[1];
+        var rows = [], cols = [], py, px;
+        for (py = Math.max(0, Math.floor(miny)); py < Math.min(t3.display_height, Math.ceil(maxy)); py++) { var cy = py + 0.5; if (cy <= miny + 1e-9 || cy >= maxy - 1e-9) continue; rows.push(py); }
+        for (px = Math.max(0, Math.floor(minx)); px < Math.min(t3.width, Math.ceil(maxx)); px++) { var cx = px + 0.5; if (cx <= minx + 1e-9 || cx >= maxx - 1e-9) continue; cols.push(px); }
+        var f = { cube: cube, tex: t3, C: C, n: n, x1: x1, y1: y1, W: W, H: H, minx: minx, maxx: maxx, miny: miny, maxy: maxy, rows: rows, cols: cols, first: uses };
+        uses += rows.length * cols.length;
+        faces.push(f); entry.faces.push(f);
+        if (!rows.length || !cols.length) return;
+        // the height range of the texel centres (vertical gradient), with bilerp's own arithmetic; the pixels it covers
+        var mark = entry.mark || (entry.mark = new Uint8Array(t3.width * t3.display_height));
+        for (var ri = 0; ri < rows.length; ri++) {
+          var bb2 = (rows[ri] + 0.5 - y1) / H, row = rows[ri] * t3.width;
+          for (var cj = 0; cj < cols.length; cj++) {
+            var aa = (cols[cj] + 0.5 - x1) / W, w0 = (1 - aa) * (1 - bb2), w1 = aa * (1 - bb2), w2 = (1 - aa) * bb2, w3 = aa * bb2;
+            var y = C[0].y * w0 + C[1].y * w1 + C[2].y * w2 + C[3].y * w3;
+            if (y < ymin) ymin = y; if (y > ymax) ymax = y;
+            var idx = row + cols[cj]; if (!mark[idx]) { mark[idx] = 1; entry.pixels++; }
           }
         }
       });
     });
-    return { tex: tex, boxes: boxes, ymin: ymin, ymax: ymax };
+    Object.keys(byTex).forEach(function (u) { byTex[u].mark = null; });
+    return { byTex: byTex, faces: faces, boxes: boxes, ymin: ymin, ymax: ymax, uses: uses };
+  }
+  var EDGE_DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+  /** edge bits of a texel: 1 top border, 2 bottom border, 4 side border (the 3D step to the texel past the border) */
+  function texelEdge(f, cx, cy, aa, bb2, P) {
+    var edge = 0;
+    for (var di = 0; di < 4; di++) {
+      var d = EDGE_DIRS[di], ncx = cx + d[0], ncy = cy + d[1];
+      if (ncx > f.minx && ncx < f.maxx && ncy > f.miny && ncy < f.maxy) continue;
+      var Pn = bilerp(f.C, aa + d[0] / f.W, bb2 + d[1] / f.H), dx = Pn[0] - P[0], dy = Pn[1] - P[1], dz = Pn[2] - P[2], len = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1;
+      edge |= dy > 0.5 * len ? 1 : dy < -0.5 * len ? 2 : 4;
+    }
+    return edge;
+  }
+  /** a texel of a face (row r, column c): {p, edge} */
+  function texelAt(f, r, c) {
+    var cx = f.cols[c] + 0.5, cy = f.rows[r] + 0.5, aa = (cx - f.x1) / f.W, bb2 = (cy - f.y1) / f.H, P = bilerp(f.C, aa, bb2);
+    return { p: P, edge: texelEdge(f, cx, cy, aa, bb2, P) };
   }
   /** 12 directions of the upper hemisphere (z up), fixed so the result never changes between runs */
   var HEMI = (function () {
@@ -1448,7 +1471,7 @@
     for (var i = 0; i < n; i++) { var z = 0.25 + 0.75 * (i + 0.5) / n, r = Math.sqrt(1 - z * z), a = i * ga; out.push([Math.cos(a) * r, Math.sin(a) * r, z]); }
     return out;
   })();
-  /** how covered a point is by the OTHER cubes (0..1): rays of length 'range' in the hemisphere of the normal */
+  /** how covered a point is by the OTHER cubes: the rays of length 'range' in the hemisphere of the normal that hit one (0..12); 13 = inside another cube (fully covered) */
   /**
    * the boxes by place: cells of at least 4 units, every box in the cells its box grown by 'range' touches (a box
    * over thousands of cells goes to a list asked every time). beta39: every texel looked at every cube of the model
@@ -1465,7 +1488,7 @@
     return { range: range, at: function (o) { var l = map.get(key(Math.floor(o[0] / cs), Math.floor(o[1] / cs), Math.floor(o[2] / cs))); return big.length ? (l ? l.concat(big) : big) : (l || NO_BOXES); } };
   }
   var NO_BOXES = [];
-  function occlusion(p, n, own, boxes, range) {
+  function occlusionHits(p, n, own, boxes, range) {
     var T = G.THREE, o = [p[0] + n[0] * 0.01, p[1] + n[1] * 0.01, p[2] + n[2] * 0.01];
     if (!boxes.grid || boxes.grid.range !== range) boxes.grid = boxGrid(boxes, range);
     var near = boxes.grid.at(o).filter(function (b) {
@@ -1483,7 +1506,7 @@
       b = near[k]; e = b.e || (b.e = b.inv.elements);
       var lx = e[0] * o[0] + e[4] * o[1] + e[8] * o[2] + e[12], ly = e[1] * o[0] + e[5] * o[1] + e[9] * o[2] + e[13], lz = e[2] * o[0] + e[6] * o[1] + e[10] * o[2] + e[14];
       // a point inside another cube is fully covered (hidden texel)
-      if (lx > b.bmin[0] && lx < b.bmax[0] && ly > b.bmin[1] && ly < b.bmax[1] && lz > b.bmin[2] && lz < b.bmax[2]) return 1;
+      if (lx > b.bmin[0] && lx < b.bmax[0] && ly > b.bmin[1] && ly < b.bmax[1] && lz > b.bmin[2] && lz < b.bmax[2]) return 13;
       lo[k * 3] = lx; lo[k * 3 + 1] = ly; lo[k * 3 + 2] = lz;
     }
     var hits = 0, dl = [0, 0, 0];
@@ -1506,24 +1529,9 @@
         if (ok) { hits++; break; }
       }
     }
-    return hits / HEMI.length;
+    return hits;
   }
   var LIGHT = { top: [0, 1, 0], top_front: [0, 0.8, -0.6], top_left: [0.6, 0.8, 0] };
-  /** steps (+ lighter, - darker) of one texel use */
-  function texelSteps(u, o, yrange, aoCache, boxes) {
-    var s = 0, Lv = LIGHT[o.light] || LIGHT.top;
-    if (o.face) s += o.face * (u.n[0] * Lv[0] + u.n[1] * Lv[1] + u.n[2] * Lv[2]);
-    if (o.vertical && yrange[1] > yrange[0] + 1e-6) s += o.vertical * (2 * (u.p[1] - yrange[0]) / (yrange[1] - yrange[0]) - 1);
-    if (o.ao) {
-      // kept with the texel itself (a text key per texel was most of the memory of a big skin)
-      var rg = o.range || 3;
-      if (u.occR !== rg) { u.occ = occlusion(u.p, u.n, u.cube, boxes, rg); u.occR = rg; }
-      s -= o.ao * u.occ;
-    }
-    if (o.edges === 'bevel') { if (u.edge & 1) s += o.edge || 1; if (u.edge & 2) s -= o.edge || 1; }
-    else if (o.edges === 'contour' && u.edge) s -= o.edge || 1;
-    return s;
-  }
   function stepColour(rgb, k, tone, stepK, fam) {
     var c = rgb, dir = k > 0 ? 1 : -1;
     for (var i = 0; i < Math.abs(k); i++) {
@@ -1537,28 +1545,62 @@
     return c;
   }
   /**
-   * o = {scope, light, face, vertical, ao, range, edges, edge, tone 'hue'|'ramp', step (%), dither}
-   * table = collectTexels(...) -> {byTex: {uuid: {tex, data, changed}}, texels}
+   * o = {scope, light, face, vertical, ao, range, edges, edge, tone 'hue'|'ramp', step (%), dither}; prep =
+   * prepareAutoShade(...) -> {byTex: {uuid: {tex, data, changed}}, texels}. Steps of a texel = the mean over its uses of
+   * face light + height + contact shadow + edge: the same sums in the same order as before, one use at a time. The
+   * contact shadow of each use is kept between runs while the range stays the same (prep.ao.hits, 255 = not yet).
    */
-  function autoShadeImages(table, originals, o, aoCache) {
-    var out = {}, texels = 0, yr = [table.ymin, table.ymax], stepK = clamp((o.step || 12) / 100, 0.02, 0.6);
-    Object.keys(table.tex).forEach(function (uuid) {
-      var e = table.tex[uuid], g = originals[uuid]; if (!g) return;
-      var img = cloneImageData(g.data), d = img.data, w = img.width, changed = 0, off = g.off;
+  function autoShadeImages(prep, originals, o) {
+    var out = {}, texels = 0, yr = [prep.ymin, prep.ymax], stepK = clamp((o.step || 12) / 100, 0.02, 0.6), Lv = LIGHT[o.light] || LIGHT.top;
+    var rg = o.range || 3, vert = o.vertical && yr[1] > yr[0] + 1e-6, bevel = o.edges === 'bevel', contour = o.edges === 'contour', eAmt = o.edge || 1;
+    var ao = prep.ao, hits = null;
+    if (o.ao) {
+      if (!ao.hits || ao.hits.length !== prep.uses) { ao.hits = new Uint8Array(prep.uses); ao.range = -1; }
+      if (ao.range !== rg) { ao.hits.fill(255); ao.range = rg; }
+      hits = ao.hits;
+    }
+    Object.keys(prep.byTex).forEach(function (uuid) {
+      var e = prep.byTex[uuid], g = originals[uuid]; if (!g) return;
+      var img = cloneImageData(g.data), d = img.data, w = img.width, changed = 0, off = g.off, TW = e.tex.width;
       var fam = o.tone === 'ramp' ? buildFamilies(coloursOf(g.data, 4096)) : null;
-      e.map.forEach(function (tx) {
-        var lx = tx.x - off[0], ly = tx.y - off[1];
-        if (lx < 0 || ly < 0 || lx >= w || ly >= img.height) return;
-        var i = (ly * w + lx) * 4; if (d[i + 3] === 0) return;
-        var s = 0; tx.uses.forEach(function (u) { s += texelSteps(u, o, yr, aoCache, table.boxes); }); s /= tx.uses.length;
-        texels++;
-        var fl = Math.floor(s), fr = s - fl, thr = o.dither && o.dither !== 'none' ? ditherThreshold(o.dither, tx.x, tx.y, 0) : 0.5;
-        var k = fl + (fr > thr ? 1 : 0);
-        if (!k) return;
-        var c = stepColour([d[i], d[i + 1], d[i + 2]], k, o.tone, stepK, fam);
-        if (c[0] === d[i] && c[1] === d[i + 1] && c[2] === d[i + 2]) return;
-        d[i] = c[0]; d[i + 1] = c[1]; d[i + 2] = c[2]; changed++;
+      var size = TW * e.th, sum = new Float64Array(size), cnt = new Uint16Array(size), idx, s;
+      e.faces.forEach(function (f) {
+        var n = f.n, fs = o.face ? o.face * (n[0] * Lv[0] + n[1] * Lv[1] + n[2] * Lv[2]) : 0, u = f.first, nc = f.cols.length, needP = vert || hits || bevel || contour;
+        for (var r = 0; r < f.rows.length; r++) {
+          var cy = f.rows[r] + 0.5, bb2 = (cy - f.y1) / f.H, row = f.rows[r] * TW;
+          for (var c = 0; c < nc; c++, u++) {
+            var cx = f.cols[c] + 0.5, aa = (cx - f.x1) / f.W, P = needP ? bilerp(f.C, aa, bb2) : null, v = 0;
+            if (o.face) v += fs;
+            if (vert) v += o.vertical * (2 * (P[1] - yr[0]) / (yr[1] - yr[0]) - 1);
+            if (hits) {
+              var h = hits[u];
+              if (h === 255) { h = occlusionHits(P, n, f.cube, prep.boxes, rg); hits[u] = h; }
+              v -= o.ao * (h === 13 ? 1 : h / HEMI.length);
+            }
+            if (bevel || contour) {
+              var edge = texelEdge(f, cx, cy, aa, bb2, P);
+              if (bevel) { if (edge & 1) v += eAmt; if (edge & 2) v -= eAmt; }
+              else if (edge) v -= eAmt;
+            }
+            var k0 = row + f.cols[c];
+            sum[k0] += v; cnt[k0]++;
+          }
+        }
       });
+      for (idx = 0; idx < size; idx++) {
+        if (!cnt[idx]) continue;
+        var tx = idx % TW, ty = (idx - tx) / TW, lx = tx - off[0], ly = ty - off[1];
+        if (lx < 0 || ly < 0 || lx >= w || ly >= img.height) continue;
+        var i = (ly * w + lx) * 4; if (d[i + 3] === 0) continue;
+        s = sum[idx] / cnt[idx];
+        texels++;
+        var fl = Math.floor(s), fr = s - fl, thr = o.dither && o.dither !== 'none' ? ditherThreshold(o.dither, tx, ty, 0) : 0.5;
+        var k = fl + (fr > thr ? 1 : 0);
+        if (!k) continue;
+        var col = stepColour([d[i], d[i + 1], d[i + 2]], k, o.tone, stepK, fam);
+        if (col[0] === d[i] && col[1] === d[i + 1] && col[2] === d[i + 2]) continue;
+        d[i] = col[0]; d[i + 1] = col[1]; d[i + 2] = col[2]; changed++;
+      }
       out[uuid] = { tex: e.tex, data: img, changed: changed };
     });
     return { byTex: out, texels: texels };
@@ -1577,24 +1619,25 @@
       edges: opt('as.edges', 'none'), edge: opt('as.edge', 1), tone: opt('as.tone', 'hue'), step: opt('as.step', 12), dither: opt('as.dither', 'none') };
   }
   function prepareAutoShade(scope) {
-    var cubes = shadeCubes(scope), table = collectTexels(cubes), originals = {};
-    Object.keys(table.tex).forEach(function (uuid) { var t3 = table.tex[uuid].tex; originals[uuid] = grab(t3); });
-    return { cubes: cubes, table: table, originals: originals, ao: new Map() };
+    var cubes = shadeCubes(scope), prep = collectFaces(cubes), originals = {};
+    Object.keys(prep.byTex).forEach(function (uuid) { originals[uuid] = grab(prep.byTex[uuid].tex); });
+    prep.cubes = cubes; prep.originals = originals; prep.ao = { range: -1, hits: null };
+    return prep;
   }
   function openAutoShade() {
     var hasSel = selectedCubes().length > 0, prep = prepareAutoShade(hasSel ? 'selected' : 'all'), committed = false, timer = null;
-    if (!Object.keys(prep.table.tex).length) { G.Blockbench.showQuickMessage(t('cpmplus.art.as.noCubes'), 3000); return null; }
+    if (!Object.keys(prep.byTex).length) { G.Blockbench.showQuickMessage(t('cpmplus.art.as.noCubes'), 3000); return null; }
     var texelCount = 0;
-    Object.keys(prep.table.tex).forEach(function (u) { texelCount += prep.table.tex[u].map.size; });
+    Object.keys(prep.byTex).forEach(function (u) { texelCount += prep.byTex[u].pixels; });
     // a big job (many pixels on many cubes): the live preview starts switched off
-    var big = texelCount > 250000 && prep.table.boxes.length > 1500;
+    var big = texelCount > 250000 && prep.boxes.length > 1500;
     var model = Object.assign(autoShadeDefaults(), { scope: hasSel ? 'selected' : 'all', hasSel: hasSel, live: !big, note: '', busy: false });
     function params(vm) { return { scope: vm.scope, light: vm.light, face: +vm.face, vertical: +vm.vertical, ao: +vm.ao, range: +vm.range, edges: vm.edges, edge: +vm.edge, tone: vm.tone, step: +vm.step, dither: vm.dither }; }
-    function restoreAll() { Object.keys(prep.originals).forEach(function (u) { var g = prep.originals[u]; previewPut(prep.table.tex[u].tex, g.data); }); }
+    function restoreAll() { Object.keys(prep.originals).forEach(function (u) { var g = prep.originals[u]; previewPut(prep.byTex[u].tex, g.data); }); }
     function run(vm, final) {
       // preview off: nothing is worked out (on a big model one pass takes seconds), the textures show as they were
       if (!final && !vm.live) { restoreAll(); vm.note = big ? t('cpmplus.art.as.big', texelCount) : ''; return null; }
-      var r = autoShadeImages(prep.table, prep.originals, params(vm), prep.ao), n = 0;
+      var r = autoShadeImages(prep, prep.originals, params(vm)), n = 0;
       Object.keys(r.byTex).forEach(function (u) { n += r.byTex[u].changed; });
       vm.note = t('cpmplus.art.as.count', n, r.texels);
       if (!final) { if (vm.live) Object.keys(r.byTex).forEach(function (u) { previewPut(r.byTex[u].tex, r.byTex[u].data); }); else restoreAll(); }
@@ -1959,7 +2002,7 @@
   /** auto shading without the dialog (QA / scripts): o = autoShade options -> {changed, texels} */
   api.autoShade = function (o) {
     var p = prepareAutoShade(o.scope || 'selected'), oo = Object.assign(autoShadeDefaults(), o || {});
-    var r = autoShadeImages(p.table, p.originals, oo, p.ao), list = [], n = 0;
+    var r = autoShadeImages(p, p.originals, oo), list = [], n = 0;
     Object.keys(r.byTex).forEach(function (u) { if (r.byTex[u].changed) { list.push(r.byTex[u]); n += r.byTex[u].changed; } });
     if (list.length) commitMany(list, t('cpmplus.art.as.title'));
     return { changed: n, texels: r.texels };
@@ -1967,8 +2010,13 @@
   /** QA: where a texel of a cube face is in 3D (rest pose) -> {p, n, edge} of its first use, or null */
   api.texelInfo = function (cubeName, x, y) {
     var c = ((G.Cube && G.Cube.all) || []).filter(function (k) { return k.name === cubeName; })[0]; if (!c) return null;
-    var tb = collectTexels([c]), hit = null;
-    Object.keys(tb.tex).forEach(function (u) { var e = tb.tex[u].map.get(y * tb.tex[u].tex.width + x); if (e && !hit) hit = { p: e.uses[0].p, n: e.uses[0].n, edge: e.uses[0].edge, uses: e.uses.length }; });
+    var tb = collectFaces([c]), hit = null, uses = 0;
+    tb.faces.forEach(function (f) {
+      var r = f.rows.indexOf(y), k = f.cols.indexOf(x); if (r < 0 || k < 0) return;
+      uses++;
+      if (!hit) { var tl = texelAt(f, r, k); hit = { p: tl.p, n: f.n, edge: tl.edge }; }
+    });
+    if (hit) hit.uses = uses;
     return hit;
   };
   /** adds a ramp to My ramps (colours '#rrggbb' dark -> light) and makes it the active one; returns its index */

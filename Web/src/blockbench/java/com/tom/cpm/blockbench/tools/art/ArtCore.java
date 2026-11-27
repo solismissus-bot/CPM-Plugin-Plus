@@ -58,6 +58,8 @@ public final class ArtCore {
 			// beta34 (tools D): Arrumar UV automatico, Encaixe magnetico
 			{"model_uvpack", "assets/cpmplus_model/js/model_uvpack.js"},
 			{"model_magnet", "assets/cpmplus_model/js/model_magnet.js"},
+			// beta41: big models / big textures (pixel grid in the shader, frames only on changes, backup, Animate, select all)
+			{"model_perf", "assets/cpmplus_model/js/model_perf.js"},
 			{"model_panel", "assets/cpmplus_model/js/model_panel.js"}
 	};
 	private static Object core;

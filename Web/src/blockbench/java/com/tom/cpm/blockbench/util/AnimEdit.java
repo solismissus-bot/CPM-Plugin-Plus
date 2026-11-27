@@ -572,10 +572,13 @@ public final class AnimEdit {
 		return (int) Math.min(500, Math.round(d));
 	}
 
+	/** the snapping values the tools offer (Blockbench allows 10..500), ascending */
+	public static final int[] SNAPPINGS = {10, 12, 15, 20, 24, 25, 30, 40, 48, 50, 60, 100, 120, 200, 240, 500};
+
 	/** snapping values (Blockbench allows 10..500) whose export stays within the format limits, ascending */
 	public static List<Integer> allowedSnappings(Animation anim) {
 		List<Integer> out = new ArrayList<>();
-		for (int s : new int[] {10, 12, 15, 20, 24, 25, 30, 40, 48, 50, 60, 100, 120, 200, 240, 500}) {
+		for (int s : SNAPPINGS) {
 			if (predictFrames(anim, s, anim.length).ok)out.add(s);
 		}
 		return out;

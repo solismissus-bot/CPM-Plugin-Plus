@@ -70,12 +70,17 @@
     } catch (e) { }
     return T('weight.tip') + (parts.length ? '\n' + parts.join(' · ') : '');
   }
-  var pending = false;
+  var pending = false, stale = false, seen = null;
+  /** the panel is on screen (its tab open, Edit mode): a hidden panel refreshes when it shows again */
+  function shown() { var el = vm && vm.$el; return !!(el && el.offsetParent !== null); }
   function refresh() {
     if (!vm || pending) return;
     pending = true;
     setTimeout(function () {
       pending = false; if (!vm) return;
+      // beta41: every selection change rebuilt the panel even when nobody saw it (~200 ms with thousands selected)
+      if (!shown()) { stale = true; return; }
+      stale = false;
       try { vm.sections = sections(); var inf = infoText(); vm.info = inf.lines; vm.model = inf.model; vm.weight = inf.weight; vm.weightTip = inf.tip; } catch (e) { L.warn('model panel refresh failed', e); }
     }, 0);
   }
@@ -94,7 +99,10 @@
   function component() {
     return {
       data: function () { return { hint: T('panel.hint'), sections: [], info: [], model: '', weight: 'light', weightTip: T('weight.tip') }; },
-      mounted: function () { vm = this; refresh(); },
+      mounted: function () {
+        vm = this; refresh();
+        try { seen = new IntersectionObserver(function (es) { if (stale && es.some(function (e) { return e.isIntersecting; })) refresh(); }); seen.observe(this.$el); } catch (e) { }
+      },
       methods: {
         run: function (b) {
           if (b.native) { var it = G.BarItems[b.id]; if (it) { try { it.trigger ? it.trigger({}) : it.click({}); } catch (e) { L.warn('could not run ' + b.id, e); } } }
@@ -147,7 +155,7 @@
       growable: true, resizable: true, min_height: 180, expand_button: true,
       component: component()
     });
-    L.onUninstall(function () { try { if (panel) panel.delete(); } catch (e) { } panel = null; vm = null; });
+    L.onUninstall(function () { try { if (seen) seen.disconnect(); } catch (e) { } seen = null; try { if (panel) panel.delete(); } catch (e) { } panel = null; vm = null; });
     try { if (typeof G.updateInterfacePanels === 'function') G.updateInterfacePanels(); } catch (e) { }
   }
   function hostPanel() { try { return panel && typeof panel.getHostPanel === 'function' ? panel.getHostPanel() || null : null; } catch (e) { return null; } }

@@ -677,6 +677,7 @@
     return { map: m, free: free, shared: shared, total: m.occ.length };
   }
   var mdlg = null;
+  var MAP_SHARED = [229, 57, 53, 191], MAP_USED = [120, 120, 120, 140], MAP_FREE = [67, 160, 71, 140];// rgba .75 / .55 / .55
   function openMap() {
     var tex = selectedTexture();
     if (!tex) { G.Blockbench.showQuickMessage(T('texmap.none'), 2500); return null; }
@@ -684,11 +685,18 @@
     var cv = document.createElement('canvas'); cv.width = m.W * scale; cv.height = m.H * scale; cv.className = 'cmp_texmap';
     var g = cv.getContext('2d');
     try { g.imageSmoothingEnabled = false; g.globalAlpha = 0.35; g.drawImage(canvasOf(tex), 0, 0, cv.width, cv.height); g.globalAlpha = 1; } catch (e) { }
-    for (var y = 0; y < m.H; y++) for (var x = 0; x < m.W; x++) {
-      var i = y * m.W + x;
-      g.fillStyle = m.owners[i] > 1 ? 'rgba(229,57,53,0.75)' : m.occ[i] ? 'rgba(120,120,120,0.55)' : 'rgba(67,160,71,0.55)';
-      g.fillRect(x * scale, y * scale, scale, scale);
-    }
+    // beta41: one pixel per UV cell, then drawn scaled (a fillRect per cell took 2 s on a 1000 x 4191 UV)
+    try {
+      var ov = document.createElement('canvas'); ov.width = m.W; ov.height = m.H;
+      var og = ov.getContext('2d'), od = og.createImageData(m.W, m.H), px = od.data;
+      for (var i = 0, n = m.W * m.H; i < n; i++) {
+        var c = m.owners[i] > 1 ? MAP_SHARED : m.occ[i] ? MAP_USED : MAP_FREE, o = i * 4;
+        px[o] = c[0]; px[o + 1] = c[1]; px[o + 2] = c[2]; px[o + 3] = c[3];
+      }
+      og.putImageData(od, 0, 0);
+      g.imageSmoothingEnabled = false; g.drawImage(ov, 0, 0, cv.width, cv.height);
+      ov.width = ov.height = 0;
+    } catch (e) { L.warn('texture map drawing failed', e); }
     mdlg = new G.Dialog({
       id: 'cpmplus_model_texmap', title: T('texmap'), width: Math.max(440, cv.width + 60), buttons: ['dialog.close'],
       lines: ['<p class="cmp_dlg_tip">' + L.esc(T('texmap.tip')) + '</p>',

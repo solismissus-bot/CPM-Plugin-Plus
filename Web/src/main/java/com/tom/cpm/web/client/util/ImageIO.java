@@ -180,6 +180,11 @@ public class ImageIO implements IImageIO {
 	 * the next pixel's red as alpha).
 	 */
 	public static Image load(InputStream din, String path) throws IOException {
+		// CPM+ (big textures): Node's zlib on desktop, the same pixels (FastPng); pngj for the rest
+		if(din instanceof BAIS && din.available() == ((BAIS) din).getBuf().length) {
+			Image fast = FastPng.read(((BAIS) din).getBuf());
+			if(fast != null)return fast;
+		}
 		try {
 			PngReader pngr = new PngReader(din);
 			int channels = pngr.imgInfo.channels;
@@ -210,6 +215,12 @@ public class ImageIO implements IImageIO {
 	}
 
 	public static void save(Image img, OutputStream os) throws IOException {
+		// CPM+ (big textures): Node's zlib on desktop (FastPng); the decoded pixels are the same as pngj's file
+		byte[] fast = FastPng.write(img);
+		if(fast != null) {
+			os.write(fast);
+			return;
+		}
 		try {
 			ImageInfo imi = new ImageInfo(img.getWidth(), img.getHeight(), 8, true);
 			PngWriter pngw = new PngWriter(os, imi);

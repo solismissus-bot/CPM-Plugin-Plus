@@ -40,22 +40,20 @@
     try { var d = c.cpm_data ? JSON.parse(c.cpm_data) : null; if (d && d.vanilla) return true; } catch (e) { }
     return c.name === c.parent.name;
   }
-  /** true when node is inside (or is) one of the groups */
-  function inside(node, groups) {
-    for (var p = node; p && p !== 'root'; p = p.parent) if (groups.indexOf(p) >= 0) return true;
-    return false;
-  }
   /** the selected top-level parts: the selected groups + the selected cubes that are not inside one of them */
   function selNodes() {
-    var gs = selGroups().filter(function (g) { return !inside(g.parent, selGroups()); });
-    var cs = selCubes().filter(function (c) { return !inside(c.parent, gs); });
+    // beta41: sets instead of indexOf / selGroups() for every group (a big selection took ~100 ms on each change)
+    var all = selGroups(), allSet = new Set(all);
+    var under = function (node, set) { for (var p = node; p && p !== 'root'; p = p.parent) if (set.has(p)) return true; return false; };
+    var gs = all.filter(function (g) { return !under(g.parent, allSet); }), top = new Set(gs);
+    var cs = selCubes().filter(function (c) { return !under(c.parent, top); });
     return gs.concat(cs);
   }
   /** every cube inside the nodes (groups walked) */
   function cubesOf(nodes) {
-    var out = [];
+    var out = [], seen = new Set();// beta41: a set (indexOf on every cube was quadratic on big models)
     (nodes || []).forEach(function walk(n) {
-      if (isCube(n)) { if (out.indexOf(n) < 0) out.push(n); }
+      if (isCube(n)) { if (!seen.has(n)) { seen.add(n); out.push(n); } }
       else if (isGroup(n)) (n.children || []).forEach(walk);
     });
     return out;
@@ -399,7 +397,7 @@
     var n = d.need;
     if (!n) return true;
     if (typeof n === 'function') return !!n();
-    if (n === 'sel') return selNodes().length > 0;
+    if (n === 'sel') return selGroups().length > 0 || selCubes().length > 0;// = selNodes().length > 0, without building it
     if (n === 'cubes') return selCubes().length > 0;
     if (n === 'groups') return selGroups().length > 0;
     if (n === 'two') return selNodes().length > 1;

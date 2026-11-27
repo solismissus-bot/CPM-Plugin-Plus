@@ -1,7 +1,9 @@
 package com.tom.cpm.blockbench.tools.anim;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import com.tom.cpm.blockbench.convert.ExportHooks.ExportContext;
 import com.tom.cpm.blockbench.convert.WarnEntry;
@@ -12,6 +14,7 @@ import com.tom.cpm.blockbench.proxy.Animation;
 import com.tom.cpm.blockbench.proxy.BoneAnimator;
 import com.tom.cpm.blockbench.proxy.Group;
 import com.tom.cpm.blockbench.proxy.Vectors.JsVec3;
+import com.tom.cpm.blockbench.util.AnimEdit;
 import com.tom.cpm.blockbench.util.PlusDialogs;
 import com.tom.cpm.blockbench.util.PlusUndo;
 import com.tom.cpm.shared.animation.interpolator.InterpolatorType;
@@ -84,6 +87,7 @@ public final class SpinGuard {
 		if (!(len > 0))return out;
 		boolean remap = it == InterpolatorType.LINEAR_SINGLE || it == InterpolatorType.TRIG_SINGLE;
 		double h = (durationMs / 1000.0) / (remap ? n - 1 : n);
+		Map<String, Boolean> memo = new HashMap<>();// export predictions of this animation, shared by its spinning parts
 		for (BoneAnimator ba : AnimGenBB.boneAnimators(a)) {
 			if (ba.rotation == null || ba.rotation.length < 2 || ba.isMuted("rotation"))continue;
 			JsVec3 v0 = Animation.interpolate(ba.rotation, 0), vl = Animation.interpolate(ba.rotation, (float) len);
@@ -108,7 +112,7 @@ public final class SpinGuard {
 			if (max > MotionPresets.SPIN_MAX_STEP + 1e-6) {
 				Group g = ba.getGroup();
 				String nm = g != null ? g.name : ba.rawName;
-				out.add(new Finding(a, g, nm, turns, max, fixFor(a, len, turns)));
+				out.add(new Finding(a, g, nm, turns, max, smallestFix(a, len, turns, a.snapping > 0 ? a.snapping : 20, memo)));
 			}
 		}
 		return out;
@@ -116,10 +120,36 @@ public final class SpinGuard {
 
 	/** snapping 'Corrigir' sets for this animation (AnimEdit's allowed values, step &lt;= 120, frames &lt;= 255), -1 = none */
 	public static int fixFor(Animation a, double len, int turns) {
-		List<Integer> allowed = AnimGenBB.allowedSnappings(a);
-		List<Integer> ok = new ArrayList<>();
-		for (Integer s : allowed)if (s != null && AnimGenBB.framesOk(a, s, len))ok.add(s);
-		return MotionPresets.pickSnapping(len, turns, a.snapping > 0 ? a.snapping : 20, ok);
+		return smallestFix(a, len, turns, a.snapping > 0 ? a.snapping : 20, null);
+	}
+
+	/**
+	 * The answer of MotionPresets.pickSnapping(len, turns, current, allowedSnappings(a) that pass framesOk(a, s, len)):
+	 * the smallest of AnimEdit's snapping values above current whose spin step is at most 120 degrees and whose export
+	 * fits. Each export prediction reads every key of the animation, so they are made only for the values the spin
+	 * itself allows, smallest first, and kept in memo (one animation, several spinning parts). Checking all 16 values
+	 * twice for every spinning part made the export (and every save) of a big model take minutes.
+	 */
+	public static int smallestFix(Animation a, double len, int turns, int current, Map<String, Boolean> memo) {
+		try {
+			for (int s : AnimEdit.SNAPPINGS) {
+				if (s <= current)continue;
+				if (MotionPresets.spinExportFrames(len, s, turns) > MotionPresets.MAX_FRAMES)continue;
+				if (MotionPresets.spinExportStep(len, s, turns) > MotionPresets.SPIN_MAX_STEP + 1e-9)continue;
+				if (!predicted(memo, "a" + s, () -> AnimEdit.predictFrames(a, s, a.length).ok))continue;// allowedSnappings
+				if (!predicted(memo, "f" + s + ":" + len, () -> AnimGenBB.framesOk(a, s, len)))continue;
+				return s;
+			}
+		} catch (Throwable e) {// allowedSnappings had nothing to offer when a prediction failed
+		}
+		return -1;
+	}
+
+	private static boolean predicted(Map<String, Boolean> memo, String key, java.util.function.BooleanSupplier f) {
+		if (memo == null)return f.getAsBoolean();
+		Boolean v = memo.get(key);
+		if (v == null)memo.put(key, v = f.getAsBoolean());
+		return v;
 	}
 
 	/** 'Corrigir': snapping of the animation = s (one undo entry; the duration does not change) */

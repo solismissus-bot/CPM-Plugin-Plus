@@ -844,6 +844,8 @@
   "cpmplus.model.cut.why.thin": "A piece would be too thin for the cube's inflate: %1",
   "cpmplus.model.hoverbox": "Highlight the cube under the mouse",
   "cpmplus.model.hoverbox.desc": "Shows a yellow outline on the cube under the mouse (in Edit mode), so you know which part you will click. It stays on or off after closing Blockbench.",
+  "cpmplus.model.perf": "Performance on big models",
+  "cpmplus.model.perf.desc": "Keeps Blockbench light on models with many parts and big textures (CPM projects only): Paint mode's pixel grid is drawn by the texture itself (it was millions of lines), the scene is drawn again only when something changes, the automatic backup runs only after you changed something and while the mouse rests, and entering Animate mode and Select all are fast. Turn it off if anything looks unusual.",
   "cpmplus.model.stitch.nothing": "Nothing to merge: the other textures stay as they are (see below why).",
   "cpmplus.model.uvpack": "Pack the UV automatically",
   "cpmplus.model.uvpack.desc": "Lays the painted areas of the selected parts (or of the whole model, when nothing is selected) out again on the skin: close together, no overlaps, the same pixels. Everything that shares a painting keeps sharing it (mirrored twins, repeated parts, a palette, a reused sprite) and the player's skin never moves.",
