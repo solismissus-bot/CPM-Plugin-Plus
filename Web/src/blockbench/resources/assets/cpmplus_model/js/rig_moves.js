@@ -86,7 +86,7 @@
   api.body = function (o) {
     o = o || {};
     var anim = U.needAnim(), B = BODY[o.pose], lb = limbs();
-    if (!anim) return U.fail(T('err.anim'));
+    if (!anim) return U.fail(U.animWhy());
     if (!B) return U.fail(T('err.pose', o.pose));
     if (!Object.keys(lb).length) return U.fail(T('err.limbs'));
     var dy = -(B.dy || 0), jobs = Object.keys(lb).map(function (key) {
@@ -177,7 +177,7 @@
   api.cycle = function (o) {
     o = o || {};
     var C = CYCLES[o.id], anim = U.needAnim(), lb = limbs();
-    if (!anim) return U.fail(T('err.anim'));
+    if (!anim) return U.fail(U.animWhy());
     if (!C) return U.fail(T('err.cycle', o.id));
     if (!Object.keys(lb).length) return U.fail(T('err.limbs'));
     var len = anim.length || 0, grow = !(len > 0), fps = Math.max(1, anim.snapping || 20), times = [], cache = {};
@@ -254,7 +254,7 @@
   api.gaitN = function (o) {
     o = o || {};
     var anim = U.needAnim();
-    if (!anim) return U.fail(T('err.anim'));
+    if (!anim) return U.fail(U.animWhy());
     var cs = o.controls || pickedControls();
     if (!cs.length) cs = feet();
     if (!cs.length) return U.fail(T('gn.err.feet'));
@@ -294,7 +294,7 @@
   api.sway = function (o) {
     o = o || {};
     var anim = U.needAnim(), cur = U.current();
-    if (!anim) return U.fail(T('err.anim'));
+    if (!anim) return U.fail(U.animWhy());
     var cs = o.controls || pickedControls();
     if (!cs.length && cur) cs = [cur];
     if (!cs.length) return U.fail(T('err.control'));
@@ -328,7 +328,7 @@
   /** keys at the playhead: the controls where the pose has them (mirror: each one takes its other side's, x flipped) */
   function put(pose, mirror, name) {
     var anim = U.needAnim(), n = 0;
-    if (!anim) return U.fail(T('err.anim'));
+    if (!anim) return U.fail(U.animWhy());
     if (!pose || !pose.c) return U.fail(T('pose.err.none'));
     var leg = legReach(), dy = pose.dy && pose.leg > 0 && leg > 0 ? pose.dy * leg / pose.leg : pose.dy || 0;
     M.edit(T('pose.undo'), { animations: [anim] }, function () {
@@ -364,7 +364,7 @@
   /** a key at the playhead on every control and 'lado da dobra', where it is drawn now (the pose is held from here) */
   api.keyAll = function () {
     var anim = U.needAnim(), cs = R.controls(), n = 0;
-    if (!anim) return U.fail(T('err.anim'));
+    if (!anim) return U.fail(U.animWhy());
     if (!cs.length) return U.fail(T('err.controls'));
     var at = []; cs.forEach(function (c) { at.push(c); var p = U.node(c.ik_pole); if (p) at.push(p); });
     var places = at.map(function (x) { return U.placeOf(x).toArray(); });
@@ -387,7 +387,7 @@
   function withPole(c) { var p = U.node(c.ik_pole); return p ? [c, p] : [c]; }
   function one(o, fn) {
     var anim = U.needAnim(), c = (o && o.control) || U.current();
-    if (!anim) return U.fail(T('err.anim'));
+    if (!anim) return U.fail(U.animWhy());
     if (!c) return U.fail(T('err.control'));
     if (!U.hasKeys(anim, c)) return U.fail(T('err.nokeys', U.label(c)));
     return fn(anim, c);
@@ -414,7 +414,7 @@
   /** o = {control, dur}: it stays where it is drawn now from the playhead for `dur` seconds (a foot that does not slide) */
   api.plant = function (o) {
     var anim = U.needAnim(), c = (o && o.control) || U.current();
-    if (!anim) return U.fail(T('err.anim'));
+    if (!anim) return U.fail(U.animWhy());
     if (!c) return U.fail(T('err.control'));
     var a = G.Timeline.time, b = Math.min(anim.length || a + o.dur, a + o.dur), at = U.placeOf(c).toArray();
     M.edit(T('plant.undo', U.label(c)), { animations: [anim] }, function () {
@@ -427,7 +427,7 @@
   /** every control takes the keys of its other side, mirrored (a walk that starts on the other foot) */
   api.swapSides = function () {
     var anim = U.needAnim(), done = {}, n = 0, flip = function (v) { return [-v[0], v[1], v[2]]; };
-    if (!anim) return U.fail(T('err.anim'));
+    if (!anim) return U.fail(U.animWhy());
     var jobs = [];
     R.controls().forEach(function (c) {
       if (done[c.uuid]) return;
@@ -498,25 +498,25 @@
   // =================================================================== the window
   var found = null, adv = { by: 0.1, pct: 120, dur: 0.3 }, poseName = '', del = false, mirrored = false;
   api.bodyTab = function (body, ui, anim) {
-    var lb = limbs(), why = !anim ? T('err.anim') : !Object.keys(lb).length ? T('err.limbs') : '', box;
+    var lb = limbs(), why = !anim ? U.animWhy() : !Object.keys(lb).length ? T('err.limbs') : '', box;
     box = ui.sec(body, 'body', T('sec.body'));
     ui.chips(box, BODIES.map(function (id) { return ui.chip(T('b.' + id), false, function () { api.body({ pose: id }); }, T('body.tip'), why); }));
     box = ui.sec(body, 'cycle', T('sec.cycle'));
     box.appendChild(ui.h('p', 'cr_hint', T('cycle.hint')));
     ui.chips(box, CYCLE_IDS.map(function (id) { return ui.chip(T('c.' + id), false, function () { api.cycle({ id: id }); }, T('cycle.tip'), why); }));
     // ---- any rig: the walk for any number of feet, the ready moves of a control
-    var awhy = !anim ? T('err.anim') : '', set = function (k) { return function (v) { gn[k] = v; }; }, cur = U.current(), pc = pickedControls();
+    var awhy = !anim ? U.animWhy() : '', set = function (k) { return function (v) { gn[k] = v; }; }, cur = U.current(), pc = pickedControls();
     box = ui.sec(body, 'anyrig', T('sec.anyrig'));
     box.appendChild(ui.h('p', 'cr_hint', T('gn.hint', pc.length ? T('gn.picked', pc.length) : T('gn.auto', feet().length))));
     ui.chips(box, ['alt', 'pair', 'wave'].map(function (id) { return ui.chip(T('gn.' + id), gn.pattern === id, function () { gn.pattern = id; U.later(); }, T('gn.' + id + '.tip')); }));
-    box.appendChild(ui.line(T('gn.stride'), [ui.numIn(gn.stride, 0, 64, 0.5, set('stride')), ui.numIn(gn.lift, 0, 32, 0.5, set('lift'), T('gn.lift')), ui.chip(T('gn.go'), false, function () { api.gaitN({}); }, T('gn.tip'), awhy || (pc.length || feet().length ? '' : T('gn.err.feet')))], T('gn.tip'), T('gn.note')));
+    box.appendChild(ui.line(T('gn.stride'), [ui.numIn(gn.stride, 0, 64, 0.5, set('stride'), T('f.size')), ui.numIn(gn.lift, 0, 32, 0.5, set('lift'), T('gn.lift')), ui.chip(T('gn.go'), false, function () { api.gaitN({}); }, T('gn.tip'), awhy || (pc.length || feet().length ? '' : T('gn.err.feet')))], T('gn.tip'), T('gn.note')));
     box.appendChild(ui.h('p', 'cr_hint', T('sw.hint', pc.length > 1 ? T('gn.picked', pc.length) : cur ? U.label(cur) : '-')));
     ui.chips(box, SHAPE_IDS.map(function (id) { return ui.chip(T('sw.' + id), false, function () { api.sway({ shape: id }); }, T('sw.tip'), awhy || (pc.length || cur ? '' : T('err.control'))); }));
-    box.appendChild(ui.line(T('sw.amp'), [ui.numIn(gn.amp, 0.1, 64, 0.5, set('amp')), ui.numIn(gn.sdur, 0.1, 60, 0.1, set('sdur'), T('sw.dur'))], T('sw.amp.tip'), T('sw.note')));
+    box.appendChild(ui.line(T('sw.amp'), [ui.numIn(gn.amp, 0.1, 64, 0.5, set('amp'), T('f.size')), ui.numIn(gn.sdur, 0.1, 60, 0.1, set('sdur'), T('sw.dur'))], T('sw.amp.tip'), T('sw.note')));
   };
   api.advTab = function (body, ui, anim, cur) {
-    var h = ui.h, cs = R.controls(), box, why = !anim ? T('err.anim') : !cs.length ? T('err.controls') : '';
-    box = ui.sec(body, 'poses', T('sec.poses'));
+    var h = ui.h, cs = R.controls(), box, why = !anim ? U.animWhy() : !cs.length ? T('err.controls') : '';
+    box = ui.sec(body, 'poses', T('sec.poses'), true, T('sec.poses.sub'));
     ui.chips(box, [
       ui.chip(T('pose.copy'), false, function () { api.copyPose(); }, T('pose.copy.tip'), cs.length ? '' : T('err.controls')),
       ui.chip(T('pose.paste'), false, function () { api.pastePose({}); }, T('pose.paste.tip'), why || (clip ? '' : T('pose.err.none'))),
@@ -531,14 +531,14 @@
         return ui.chip(del ? nm + ' ×' : nm, false, function () { if (del) api.deletePose(nm); else api.applyPose(nm, mirrored); }, del ? T('pose.del.tip') : T('pose.apply.tip'), del ? '' : why);
       }).concat([ui.chip(T('pose.mirrored'), mirrored, function () { mirrored = !mirrored; }, T('pose.mirrored.tip')), ui.chip(T('pose.del'), del, function () { del = !del; }, T('pose.del.tip'))]));
     }
-    box = ui.sec(body, 'time', T('sec.time'));
+    box = ui.sec(body, 'time', T('sec.time'), true, T('sec.time.sub'));
     var cwhy = why || (!cur ? T('err.control') : !U.hasKeys(anim, cur) ? T('err.nokeys', U.label(cur)) : '');
     var go = function (fn, w) { return ui.chip(T('go'), false, fn, '', w); };
-    box.appendChild(ui.line(T('shift'), [ui.numIn(adv.by, -30, 30, 0.05, function (v) { adv.by = v; }), go(function () { api.shift({ control: cur, by: adv.by }); }, cwhy)], T('shift.tip'), T('shift.note')));
-    box.appendChild(ui.line(T('amp'), [ui.numIn(adv.pct, 0, 400, 10, function (v) { adv.pct = v; }), go(function () { api.amplify({ control: cur, pct: adv.pct }); }, cwhy)], T('amp.tip'), T('amp.note')));
-    box.appendChild(ui.line(T('plant'), [ui.numIn(adv.dur, 0.05, 30, 0.05, function (v) { adv.dur = v; }), go(function () { api.plant({ control: cur, dur: adv.dur }); }, why || (!cur ? T('err.control') : ''))], T('plant.tip'), T('plant.note')));
+    box.appendChild(ui.line(T('shift'), [ui.numIn(adv.by, -30, 30, 0.05, function (v) { adv.by = v; }, T('f.sec')), go(function () { api.shift({ control: cur, by: adv.by }); }, cwhy)], T('shift.tip')));
+    box.appendChild(ui.line(T('amp'), [ui.numIn(adv.pct, 0, 400, 10, function (v) { adv.pct = v; }, T('f.pct')), go(function () { api.amplify({ control: cur, pct: adv.pct }); }, cwhy)], T('amp.tip'), T('amp.note')));
+    box.appendChild(ui.line(T('plant'), [ui.numIn(adv.dur, 0.05, 30, 0.05, function (v) { adv.dur = v; }, T('f.sec')), go(function () { api.plant({ control: cur, dur: adv.dur }); }, why || (!cur ? T('err.control') : ''))], T('plant.tip')));
     ui.rows(box, [{ icon: 'swap_horiz', name: T('swap'), desc: T('swap.desc'), ready: !why, why: why, run: function () { api.swapSides(); } }]);
-    box = ui.sec(body, 'check', T('sec.check'));
+    box = ui.sec(body, 'check', T('sec.check'), true, T('sec.check.sub'));
     ui.rows(box, [{ icon: 'fact_check', name: T('chk'), desc: T('chk.desc'), ready: !!cs.length || !!((G.NullObject && G.NullObject.all) || []).length, why: T('err.controls'), run: function () { found = api.check(); } }]);
     (found || []).forEach(function (f) {
       var it = h('div', 'cr_item ' + f.level);

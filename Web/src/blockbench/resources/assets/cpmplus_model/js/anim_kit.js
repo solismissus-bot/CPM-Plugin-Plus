@@ -229,7 +229,7 @@
     o = o || {};
     var P = PRESETS[o.id], anim = U.needAnim();
     if (!P) return U.fail(T('err.preset', o.id));
-    if (!anim) return U.fail(T('err.anim'));
+    if (!anim) return U.fail(U.animWhy());
     var gs = o.pieces || pieces();
     if (!gs.length) return U.fail(T('err.pick'));
     var size = (o.size != null ? o.size : opt.size) / 100, inv = o.inv != null ? o.inv : opt.inv, axis = o.axis != null ? o.axis : opt.axis;
@@ -272,7 +272,7 @@
   /** every rotation / position / scale key of the picked pieces in this animation goes */
   api.clear = function (o) {
     var anim = U.needAnim(), gs = (o && o.pieces) || pieces(), n = 0;
-    if (!anim) return U.fail(T('err.anim'));
+    if (!anim) return U.fail(U.animWhy());
     if (!gs.length) return U.fail(T('err.pick'));
     M.edit(T('clear.undo'), { animations: [anim] }, function () {
       gs.forEach(function (g) { var ba = anim.animators && anim.animators[g.uuid]; if (ba) CH.forEach(function (ch) { (ba[ch] || []).slice().forEach(function (kf) { kf.remove(); n++; }); }); });
@@ -283,7 +283,7 @@
   /** what the animation does when it ends: 'loop' (again), 'once' (back to normal), 'hold' (stays on the last frame) */
   api.loopMode = function (mode) {
     var anim = U.needAnim();
-    if (!anim) return U.fail(T('err.anim'));
+    if (!anim) return U.fail(U.animWhy());
     if (['loop', 'once', 'hold'].indexOf(mode) < 0 || anim.loop === mode) return anim.loop;
     M.edit(T('end.undo'), { animations: [anim] }, function () { anim.loop = mode; });
     U.later();
@@ -299,7 +299,7 @@
   api.link = function (o) {
     o = o || {};
     var anim = U.needAnim(), sel = pieces(), src = o.from || sel[0], to = o.to || sel.slice(1);
-    if (!anim) return U.fail(T('err.anim'));
+    if (!anim) return U.fail(U.animWhy());
     if (!src || !to.length) return U.fail(T('link.err.pick'));
     var f = o.factor != null ? o.factor : opt.factor, gap = Math.max(0, o.gap != null ? o.gap : opt.gap), len = anim.length || 0, loop = anim.loop === 'loop', keys = 0;
     var chans = CH.filter(function (ch) { return U.keysOf(anim, src, ch).length; });
@@ -329,7 +329,7 @@
   api.attach = function (o) {
     o = o || {};
     var anim = U.needAnim(), sel = pieces(), g = o.piece || sel[0], tg = o.target !== undefined ? o.target : sel[1] || null;
-    if (!anim) return U.fail(T('err.anim'));
+    if (!anim) return U.fail(U.animWhy());
     if (!g) return U.fail(T('err.pick'));
     if (tg && (tg === g || U.isUnder(tg, g))) return U.fail(T('attach.err.inside', g.name));
     var fps = Math.max(1, anim.snapping || 20), a = Math.round((o.from != null ? o.from : G.Timeline.time) * fps) / fps, b = o.to != null ? o.to : anim.length || 0;
@@ -367,7 +367,7 @@
   api.upright = function (o) {
     o = o || {};
     var anim = U.needAnim(), g = o.piece || pieces()[0];
-    if (!anim) return U.fail(T('err.anim'));
+    if (!anim) return U.fail(U.animWhy());
     if (!g) return U.fail(T('err.pick'));
     var fps = Math.max(1, anim.snapping || 20), ref = Math.round((o.from != null ? o.from : G.Timeline.time) * fps) / fps, b = o.to != null ? o.to : anim.length || 0;
     var a = o.from == null && anim.loop === 'loop' ? 0 : ref;
@@ -430,7 +430,7 @@
     o = o || {};
     var rc = RECIPES[o.id], anim = U.needAnim(), gs = o.pieces || forItem(o.id, pieces());
     if (!rc) return U.fail(T('err.preset', o.id));
-    if (!anim) return U.fail(T('err.anim'));
+    if (!anim) return U.fail(U.animWhy());
     if (gs.length < rc.need) return U.fail(T('r.err.pick', T('r.' + o.id), rc.need) + '\n' + T('r.' + o.id + '.tip'));
     var fps = Math.max(1, anim.snapping || 20), t = Math.round(G.Timeline.time * fps) / fps, steps = [], bad = null;
     var P = function (id, list, extra) { if (!list.length || bad) return; var x = { id: id, pieces: list }; Object.keys(extra || {}).forEach(function (k) { x[k] = extra[k]; }); var r = api.preset(x); if (r) steps.push(r); else bad = id; };
@@ -444,10 +444,8 @@
 
   // =================================================================== the tab
   api.tab = function (body, ui, anim) {
-    var h = ui.h, gs = pieces(), box, why = !anim ? T('err.anim') : !gs.length ? T('err.pick') : '';
+    var h = ui.h, gs = pieces(), box, why = !anim ? U.animWhy() : !gs.length ? T('err.pick') : '';
     body.appendChild(h('p', 'cr_hint', T('hint')));
-    if (!G.Modes.animate) ui.rows(body, [{ icon: 'movie', name: T('go.animate'), desc: T('go.animate.desc'), ready: true, run: function () { G.Modes.options.animate.select(); } }]);
-    else if (!anim) ui.rows(body, ['add_animation', 'cpmplus_w3animtools_recipe']);
     box = ui.sec(body, 'pick', T('sec.pick'));
     box.appendChild(h('p', 'cr_hint', gs.length ? T('picked', gs.length, gs.length > 1 ? gs.map(function (g, i) { return (i + 1) + '. ' + g.name; }).join('   ') : gs[0].name) : T('picked.none')));
     if (G.Modes.animate) {   // (in the other modes Blockbench's own Ctrl / Shift does it)
@@ -464,7 +462,7 @@
     box.appendChild(ui.line(T('vary'), ui.numIn(opt.vary, 0, 100, 5, function (v) { setOpt('vary', v); }), T('vary.tip'), T('vary.note')));
     box = ui.sec(body, 'recipes', T('sec.recipes'));
     box.appendChild(h('p', 'cr_hint', T('r.hint')));
-    ui.chips(box, RECIPE_IDS.map(function (id) { return ui.chip(T('r.' + id), false, function () { api.recipe({ id: id }); }, T('r.' + id + '.tip'), !anim ? T('err.anim') : forItem(id, gs).length < RECIPES[id].need ? T('r.err.pick', T('r.' + id), RECIPES[id].need) + ' ' + T('r.' + id + '.tip') : ''); }));
+    ui.chips(box, RECIPE_IDS.map(function (id) { return ui.chip(T('r.' + id), false, function () { api.recipe({ id: id }); }, T('r.' + id + '.tip'), !anim ? U.animWhy() : forItem(id, gs).length < RECIPES[id].need ? T('r.err.pick', T('r.' + id), RECIPES[id].need) + ' ' + T('r.' + id + '.tip') : ''); }));
     var presetChips = function (ids) { return ids.map(function (id) { return ui.chip(T('p.' + id), false, function () { api.preset({ id: id }); }, T('p.' + id + '.tip'), why); }); };
     box = ui.sec(body, 'loops', T('sec.loops'));
     ui.chips(box, presetChips(LOOPS));
@@ -475,7 +473,7 @@
       ui.chips(box, ['loop', 'hold', 'once'].map(function (m) { return ui.chip(T('end.' + m), anim.loop === m, function () { api.loopMode(m); }, T('end.' + m + '.tip')); }));
     }
     box = ui.sec(body, 'mech', T('sec.mech'));
-    var g = gs[0], tg = gs[1], awhy = !anim ? T('err.anim') : !g ? T('err.pick') : '';
+    var g = gs[0], tg = gs[1], awhy = !anim ? U.animWhy() : !g ? T('err.pick') : '';
     ui.rows(box, [
       { icon: 'back_hand', name: g && tg ? T('attach.to', g.name, tg.name) : T('attach'), desc: T('attach.desc'), ready: !awhy && !!tg, why: awhy || T('attach.err.two'), run: function () { api.attach({ piece: g, target: tg }); } },
       { icon: 'pin_drop', name: g ? T('attach.world.one', g.name) : T('attach.world'), desc: T('attach.world.desc'), ready: !awhy, why: awhy, run: function () { api.attach({ piece: g, target: null }); } },

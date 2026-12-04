@@ -31,6 +31,11 @@
   function isUnder(n, anc) { for (var p = n && n.parent; p && p !== 'root'; p = p.parent) if (p === anc) return true; return false; }
   function quick(msg) { try { G.Blockbench.showQuickMessage(msg, 5000); } catch (e) { } status = msg; later(); return msg; }
   function fail(msg) { status = msg; later(); try { G.Blockbench.showMessageBox({ title: T('title'), message: msg }); } catch (e) { } return null; }
+  /** why a function that writes keys cannot run now: the exact thing that is missing (the mode, or the animation) */
+  function animWhy() { return T(G.Modes.animate ? 'err.noanim' : 'err.mode'); }
+  var flash = 0;
+  /** a function that is off was clicked: say why; when the reason is the mode / the animation, light up the bar that fixes it */
+  function offClick(why) { if (!why) return; if (why === animWhy()) flash = Date.now(); quick(why); }
   /** a key value: 4 decimals. A float like -2.5e-9 written to a key is read back by Molang as '-2.5 * e - 9' = -9 */
   function r4(v) { return Math.round(v * 1e4) / 1e4 || 0; }
   function num(v) { return (Math.round(v * 10) / 10).toString().replace('.', T('decimal') === ',' ? ',' : '.'); }
@@ -391,7 +396,7 @@
   api.fitReach = function (o) {
     o = o || {};
     var anim = needAnim();
-    if (!anim) return fail(T('err.anim'));
+    if (!anim) return fail(animWhy());
     var list = (o.control ? [o.control] : controls()).filter(function (c) { return hasKeys(anim, c); });
     if (!list.length) return fail(T('reach.err.none'));
     var jobs = [], worst = 0;
@@ -468,7 +473,7 @@
   api.pose = function (o) {
     o = o || {};
     var anim = needAnim();
-    if (!anim) return fail(T('err.anim'));
+    if (!anim) return fail(animWhy());
     var ctl = o.control || current();
     if (!ctl) return fail(T('err.control'));
     var li = limbOf(ctl);
@@ -492,7 +497,7 @@
   api.bend = function (o) {
     o = o || {};
     var anim = needAnim();
-    if (!anim) return fail(T('err.anim'));
+    if (!anim) return fail(animWhy());
     var ctl = o.control || current();
     if (!ctl) return fail(T('err.control'));
     if (!bendOf(ctl, o.side)) return fail(T('pose.err.limb'));
@@ -521,7 +526,7 @@
   api.follow = function (o) {
     o = o || {};
     var anim = needAnim();
-    if (!anim) return fail(T('err.anim'));
+    if (!anim) return fail(animWhy());
     var ctl = o.control || current();
     if (!ctl) return fail(T('err.control'));
     var chain = chainOf(ctl), src = node(ctl.ik_source);
@@ -601,7 +606,7 @@
   api.mirror = function (o) {
     o = o || {};
     var anim = needAnim();
-    if (!anim) return fail(T('err.anim'));
+    if (!anim) return fail(animWhy());
     var ctl = o.control || current();
     if (!ctl) return fail(T('err.control'));
     var twin = twinOf(ctl);
@@ -1098,7 +1103,7 @@
     chosen = ctl.uuid;
     try { if (!n.selected) { G.unselectAllElements(); n.select(); } } catch (e) { }
     later();
-    if (!anim) { quick(T('err.anim')); return; }
+    if (!anim) { quick(animWhy()); return; }
     var cam = pvw.camera, rect = host.getBoundingClientRect(), began = false, x0 = ev.clientX, y0 = ev.clientY;
     var plane = new G.THREE.Plane().setFromNormalAndCoplanarPoint(cam.getWorldDirection(new V()), n.mesh.getWorldPosition(new V())), ray = new G.THREE.Raycaster();
     var move = function (m) {
@@ -1186,6 +1191,25 @@
     '#' + WIN + ' .cr_chip .dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--color-confirm,#5fba7d);margin-left:5px}',
     '#' + WIN + ' .cr_line{display:flex;align-items:center;gap:6px;margin:5px 0;line-height:1.25}',
     '#' + WIN + ' .cr_line>span{flex:1}', '#' + WIN + ' .cr_line small{opacity:.65}',
+    '#' + WIN + ' .cr_line.cr_tool{display:block;background:var(--color-back);border-radius:6px;padding:7px 9px;margin:5px 0}',
+    '#' + WIN + ' .cr_line.cr_tool>span{display:block;font-weight:600}', '#' + WIN + ' .cr_line.cr_tool>span small{font-weight:400}',
+    '#' + WIN + ' .cr_ld{opacity:.78;font-size:12px;line-height:1.3;margin:2px 0 0}',
+    '#' + WIN + ' .cr_lc{display:flex;flex-wrap:wrap;align-items:flex-end;gap:6px;margin-top:6px}', '#' + WIN + ' .cr_sp{flex:1}',
+    '#' + WIN + ' .cr_f{display:flex;flex-direction:column;gap:1px;margin:0}', '#' + WIN + ' .cr_f small{font-size:10.5px;opacity:.75;white-space:nowrap}',
+    '#' + WIN + ' .cr_group{margin:14px 0 5px;padding-bottom:2px;border-bottom:1px solid var(--color-border);font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;opacity:.6}',
+    '#' + WIN + ' .cr_sub{margin:10px 0 3px;font-weight:600;font-size:12.5px}',
+    '#' + WIN + ' .cr_card{background:var(--color-back);border-radius:6px;padding:7px 9px;margin:5px 0}', '#' + WIN + ' .cr_card>b{display:block;margin-bottom:3px}',
+    '#' + WIN + ' .cr_sec.big{margin:5px 0 0;padding:7px 9px;border-radius:6px;background:var(--color-back);opacity:1;font-size:13px;letter-spacing:0;flex-wrap:wrap;border:1px solid transparent}',
+    '#' + WIN + ' .cr_sec.big small{flex-basis:100%;margin-left:14px;font-weight:400;font-size:11.5px;opacity:.72}',
+    '#' + WIN + ' .cr_sec.big:hover{border-color:var(--color-accent)}',
+    '#' + WIN + ' .cr_sec.big:not(.shut){background:var(--color-accent);color:var(--color-accent_text,#fff)}',
+    '#' + WIN + ' .cr_sec.big+.cr_box{padding:4px 0 6px 8px;margin-left:5px;border-left:2px solid var(--color-accent)}',
+    '#' + WIN + ' .cr_ctx{display:flex;align-items:center;gap:6px;margin:7px 10px 0;padding:5px 8px;border-radius:6px;background:var(--color-back);border:1px solid var(--color-border)}',
+    '#' + WIN + ' .cr_ctx>i{font-size:18px;opacity:.8}', '#' + WIN + ' .cr_ctx>span{flex:1;line-height:1.25}', '#' + WIN + ' .cr_ctx>span.lbl{flex:0 0 auto;opacity:.75}',
+    '#' + WIN + ' .cr_ctx select{flex:1;min-width:0;background:var(--color-ui);color:var(--color-text);border:1px solid var(--color-border);border-radius:5px;padding:3px 4px;font-size:12px}',
+    '#' + WIN + ' .cr_ctx.warn{border-color:#ffb347;box-shadow:inset 3px 0 0 #ffb347}',
+    '#' + WIN + ' .cr_ctx.hot{animation:cpmplus_cr_pulse .5s ease-in-out 4}',
+    '@keyframes cpmplus_cr_pulse{0%,100%{outline:0 solid rgba(255,179,71,0)}50%{outline:4px solid rgba(255,179,71,.9)}}',
     '#' + WIN + ' .cr_num,#' + WIN + ' .cr_txt{width:64px;background:var(--color-back);color:var(--color-text);border:1px solid var(--color-border);border-radius:5px;padding:3px 5px;font-size:12px}',
     '#' + WIN + ' .cr_txt{width:auto;flex:1}',
     '#' + WIN + ' .cr_meter{position:relative;height:16px;border-radius:8px;background:var(--color-back);overflow:hidden;margin:4px 0 2px}',
@@ -1209,7 +1233,7 @@
   function h(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
   function icon(name) { return h('i', 'material-icons', name); }
   function guard(name, fn) { return function (e) { status = ''; try { fn(e); } catch (x) { L.warn('ik window: ' + name, x); fail(String(x && x.message || x)); } later(); }; }
-  function chip(text, on, fn, title, off) { var c = h('div', 'cr_chip' + (on ? ' on' : '') + (off ? ' off' : ''), text); if (title) c.title = title; c.onclick = off ? function () { quick(off); } : guard(text, fn); return c; }
+  function chip(text, on, fn, title, off) { var c = h('div', 'cr_chip' + (on ? ' on' : '') + (off ? ' off' : ''), text); if (off || title) c.title = off || title; c.onclick = off ? function () { offClick(off); } : guard(text, fn); return c; }
   function chips(box, list) { var cs = h('div', 'cr_chips'); list.forEach(function (c) { if (c) cs.appendChild(c); }); box.appendChild(cs); return cs; }
   /** a number box: onset(value) when it changes (kept inside min..max) */
   function numIn(value, min, max, step, onset, title) {
@@ -1219,15 +1243,32 @@
     return i;
   }
   function line(text, ctrls, title, note) {
-    var l = h('div', 'cr_line'), s = h('span', '', text);
+    ctrls = [].concat(ctrls).filter(Boolean);
+    var isChip = function (c) { return !!(c.classList && c.classList.contains('cr_chip')); }, tool = ctrls.some(isChip);
+    var l = h('div', 'cr_line' + (tool ? ' cr_tool' : '')), s = h('span', '', text), cs = tool ? h('div', 'cr_lc') : l, boxes = 0, spaced = false;
     if (note) { s.appendChild(h('br')); s.appendChild(h('small', '', note)); }
     if (title) l.title = title;
-    l.appendChild(s); [].concat(ctrls).forEach(function (c) { if (c) l.appendChild(c); });
+    l.appendChild(s);
+    if (tool) { if (title) l.appendChild(h('div', 'cr_ld', brief(title))); l.appendChild(cs); }
+    ctrls.forEach(function (c) {
+      var isNum = c.tagName === 'INPUT' && c.type === 'number';
+      if (tool && isChip(c) && boxes && !spaced) { cs.appendChild(h('span', 'cr_sp')); spaced = true; }
+      if (isNum) boxes++;
+      if (isNum && c.title) { var f = h('label', 'cr_f'); f.appendChild(h('small', '', c.title)); f.appendChild(c); cs.appendChild(f); }
+      else cs.appendChild(c);
+    });
     return l;
   }
-  /** a section that folds (its state is remembered); returns the box its content goes in */
-  function sec(body, id, title, folded) {
-    var key = tab + '.' + id, was = key in shut ? !!shut[key] : !!folded, isShut = was && !find, hd = h('div', 'cr_sec' + (isShut ? ' shut' : ''), title), box = h('div', 'cr_box');
+  /** the first sentence of a long description: the card says what the tool does, the details stay in the tooltip */
+  function brief(t) { var m = t.length > 110 && /^(.{30,150}?[.!?])(\s|$)/.exec(t); return m ? m[1] : t; }
+  /** a title over a group of sections, and a small title inside a section */
+  function group(body, text) { body.appendChild(h('div', 'cr_group', text)); }
+  function sub(box, text) { box.appendChild(h('div', 'cr_sub', text)); }
+  /** a section that folds (its state is remembered, several may be open); returns the box its content goes in.
+   *  With a subtitle it is a band of a menu */
+  function sec(body, id, title, folded, subtitle) {
+    var key = tab + '.' + id, was = key in shut ? !!shut[key] : !!folded, isShut = was && !find, hd = h('div', 'cr_sec' + (subtitle ? ' big' : '') + (isShut ? ' shut' : ''), title), box = h('div', 'cr_box');
+    if (subtitle) hd.appendChild(h('small', '', subtitle));
     hd.onclick = function () { shut[key] = !was; try { localStorage.setItem(CK, JSON.stringify(shut)); } catch (e) { } draw(); };
     body.appendChild(hd);
     if (!isShut) body.appendChild(box);
@@ -1247,7 +1288,7 @@
     var r = h('div', 'cr_row' + (it.ready ? '' : ' off')), tx = h('div');
     r.appendChild(icon(it.icon)); tx.appendChild(h('b', '', it.name)); if (it.desc) tx.appendChild(h('span', '', it.desc)); r.appendChild(tx);
     if (!it.ready && it.why) r.title = it.why;
-    r.onclick = it.ready ? guard(it.name, it.run) : function () { if (it.why) quick(it.why); };
+    r.onclick = it.ready ? guard(it.name, it.run) : function () { offClick(it.why); };
     return r;
   }
   function rows(box, list) { list.forEach(function (it) { var r = it && row(it); if (r) box.appendChild(r); }); }
@@ -1297,10 +1338,9 @@
   function animTab(body) {
     var anim = needAnim(), all = controls(), cur = current(), box, mv = mod('rig_moves');
     if (!all.length) { body.appendChild(h('p', 'cr_hint', T('ctl.none'))); return; }
-    if (!anim) body.appendChild(h('p', 'cr_hint', T('err.anim')));
     box = sec(body, 'pick', T('sec.pick'));
     controlChips(box, anim, cur);
-    var why = !anim ? T('err.anim') : !cur ? T('err.control') : '';
+    var why = !anim ? animWhy() : !cur ? T('err.control') : '';
     if (cur) {
       // ---- reach, live
       if (modeOf(cur) !== 'aim') { meter = h('div', 'cr_meter'); meter.appendChild(h('div')); meter.appendChild(h('span')); meter.title = T('reach.tip'); box.appendChild(meter); showReach(); }
@@ -1324,20 +1364,22 @@
       { icon: 'link', name: target ? T('follow.to', target.name) : T('follow'), desc: T('follow.desc'), ready: !why && !!target, why: why || T('follow.err.target'), run: function () { api.follow({ control: cur, target: target }); } },
       { icon: 'flip', name: T('mirror'), desc: T('mirror.desc'), ready: !mwhy, why: mwhy, run: function () { api.mirror({ control: cur }); } },
       { icon: 'directions_walk', name: T('mirrorHalf'), desc: T('mirrorHalf.desc'), ready: !mwhy, why: mwhy, run: function () { api.mirror({ control: cur, half: true }); } },
-      { icon: 'straighten', name: T('reach.fix'), desc: T('reach.fix.desc'), ready: !!anim, why: T('err.anim'), run: function () { api.fitReach({}); } }
+      { icon: 'straighten', name: T('reach.fix'), desc: T('reach.fix.desc'), ready: !!anim, why: animWhy(), run: function () { api.fitReach({}); } }
     ]);
   }
   /** Avançado: what the chosen control IS (how it is solved and its numbers), its exact place, then rig_moves' part */
   function advTab(body) {
     var anim = needAnim(), all = controls(), cur = current(), box, mv = mod('rig_moves');
     body.appendChild(h('p', 'cr_hint', T('adv.hint')));
-    box = sec(body, 'hand', T('adv.hand'));
+    group(body, T('adv.g.ik'));
+    box = sec(body, 'hand', T('adv.hand'), true, T('adv.hand.sub'));
     box.appendChild(h('p', 'cr_hint', T('adv.hand.hint')));
-    rows(box, [linkRow(M.selGroups())]);
-    if (all.length) { box = sec(body, 'pick', T('sec.pick')); controlChips(box, anim, cur); }
+    var lr = linkRow(M.selGroups()); lr.desc = T('adv.hand.kinds'); rows(box, [lr]);
+    box = sec(body, 'ctl', cur ? T('adv.ctl.cur', label(cur)) : T('adv.ctl'), true, T('adv.ctl.sub'));
+    if (all.length) controlChips(box, anim, cur); else box.appendChild(h('p', 'cr_hint', T('ctl.none')));
     if (cur) {
       var c = cfg(cur), md = modeOf(cur), n = chainOf(cur).length, set = function (patch) { api.setCfg(cur, patch); };
-      box = sec(body, 'type', T('adv.type', label(cur)));
+      sub(box, T('adv.type', label(cur)));
       if (md === 'aim') {
         box.appendChild(h('p', 'cr_hint', T('adv.aim.hint')));
         var fw = JSON.stringify(c.fwd || FWD.front);
@@ -1351,6 +1393,7 @@
           chip(T('adv.mode.limit'), c.mode === 'limit', function () { set({ mode: 'limit' }); }, T('adv.mode.limit.tip'))]);
         box.appendChild(h('p', 'cr_hint', T('adv.now.' + md)));
         if (md === 'limb') {
+          box.appendChild(h('p', 'cr_hint', T('adv.axis.lbl')));
           chips(box, [chip(T('adv.axis.auto'), !c.axis, function () { set({ axis: null }); }, T('adv.axis.tip'))].concat(['x', 'y', 'z'].map(function (k) { return chip(T('adv.axis', k.toUpperCase()), c.axis === k, function () { set({ axis: k }); }, T('adv.axis.tip')); }),
             [chip(T('adv.flip'), !!c.flip, function () { set({ flip: !c.flip }); }, T('adv.flip.tip'))]));
           box.appendChild(line(T('adv.max'), numIn(c.max || 150, 10, 175, 5, function (v) { set({ max: v === 150 ? null : v }); }), T('adv.max.tip')));
@@ -1367,9 +1410,8 @@
         if (!node(cur.ik_pole) && n >= 3) rows(box, [{ icon: 'add_location', name: T('pole.add'), desc: T('pole.add.desc'), ready: true, run: function () { api.addPole({ control: cur }); } }]);
       }
       // ---- its exact place at the playhead
-      box = sec(body, 'place', T('adv.place'));
-      if (!anim) box.appendChild(h('p', 'cr_hint', T('err.anim')));
-      else {
+      if (anim) {
+        sub(box, T('adv.place'));
         var at = placeOf(cur).toArray().map(function (v) { return Math.round(v * 100) / 100; });
         box.appendChild(line(T('adv.place.xyz'), ['X', 'Y', 'Z'].map(function (nm, i) {
           return numIn(at[i], -4096, 4096, 0.25, function (v) { var p = at.slice(); p[i] = v; M.edit(T('handle.undo', cur.name), { animations: [anim] }, function () { keyAt(anim, cur, p); }); try { G.Animator.preview(); } catch (e) { } }, nm);
@@ -1377,8 +1419,10 @@
       }
     }
     if (mv.advTab) mv.advTab(body, api.ui, anim, cur);
+    group(body, T('adv.g.keys'));
     var pro = mod('anim_pro'); if (pro.advTab) pro.advTab(body, api.ui, anim);
-    box = sec(body, 'more', T('adv.more'));
+    group(body, T('adv.g.more'));
+    box = sec(body, 'more', T('adv.more'), true, T('adv.more.sub'));
     rows(box, ['cpmplus_ik_bake', 'cpmplus_ik_fk', 'cpmplus_w3animtools_check', 'cpmplus_optim', 'cpmplus_w3animtools_tween', 'cpmplus_w3animtools_f17', 'cpmplus_extra_f5', 'cpmplus_extra_g63']);
   }
   /** the reach bar of the chosen control, from what is drawn now (cheap: two pivots) */
@@ -1391,6 +1435,40 @@
     meter.className = 'cr_meter' + (v > 1.001 ? ' bad' : '');
     meter.firstChild.style.width = Math.min(100, pct) + '%';
     meter.lastChild.textContent = v > 1.001 ? T('reach.over', pct) : T('reach.now', pct);
+  }
+  /** a new animation of the user's own: the guided dialog that gives it the right CPM kind (gesture, toggle, pose, always on...) */
+  function newAnim() { G.BarItems.cpmplus_w3animtools_recipe.trigger(); }
+  /** every animation kind CPM has (holding an item, armour, value bar...): CPM's own wizard */
+  function allKinds() { G.BarItems.cpmplus_animation_wizard.trigger(); }
+  /** the bar under the search: which animation gets the keys (pick / create one here), or the way to Animate mode */
+  function ctxBar(bar) {
+    var hot = Date.now() - flash < 2500;
+    bar.textContent = ''; bar.className = 'cr_ctx'; bar.style.display = '';
+    if (!G.Project || !M.isCpm() || (!G.Modes.animate && tab === 'make' && !hot)) { bar.style.display = 'none'; return; }
+    bar.appendChild(icon('movie'));
+    if (!G.Modes.animate) {
+      bar.className += ' warn';
+      bar.appendChild(h('span', '', T('ctx.mode', G.Mode && G.Mode.selected ? G.Mode.selected.name : '')));
+      bar.appendChild(chip(T('ctx.go'), false, function () { G.Modes.options.animate.select(); }, T('ctx.go.tip')));
+    } else {
+      var all = (G.Animation.all || []).slice(), cur = G.Animation.selected;
+      if (!all.length) { bar.className += ' warn'; bar.appendChild(h('span', '', T('ctx.none'))); }
+      else {
+        var s = h('select');
+        if (!cur) { if (tab !== 'make' || hot) bar.className += ' warn'; s.appendChild(new Option(T('ctx.pick'), '')); }
+        all.forEach(function (a) { var o = new Option(a.name, a.uuid); if (a === cur) o.selected = true; s.appendChild(o); });
+        s.appendChild(new Option(T('ctx.opt.new'), '+new')); s.appendChild(new Option(T('ctx.opt.all'), '+all'));
+        s.title = T('ctx.tip'); s.onkeydown = function (e) { e.stopPropagation(); };
+        s.onchange = guard('animation', function () {
+          var v = s.value, a = all.filter(function (x) { return x.uuid === v; })[0];
+          s.blur();
+          if (a) a.select(); else if (v === '+new') newAnim(); else if (v === '+all') allKinds();
+        });
+        bar.appendChild(h('span', 'lbl', T('ctx.anim'))); bar.appendChild(s);
+      }
+      bar.appendChild(chip(T(all.length ? 'ctx.new' : 'ctx.create'), false, newAnim, T('ctx.new.tip')));
+    }
+    if (hot) bar.className += ' hot';
   }
   function tabBody(which, body) {
     if (which === 'anim') animTab(body);
@@ -1407,7 +1485,7 @@
       if ([].some.call(b.querySelectorAll(pick), showing)) return;
       b.style.display = 'none'; if (b.previousSibling) b.previousSibling.style.display = 'none';
     });
-    [].forEach.call(body.querySelectorAll('.cr_hint,.cr_meter,.cr_item'), function (e) { e.style.display = 'none'; });
+    [].forEach.call(body.querySelectorAll('.cr_hint,.cr_meter,.cr_item,.cr_group,.cr_sub,.cr_card>b'), function (e) { e.style.display = 'none'; });
     [].forEach.call(body.querySelectorAll('.cr_tabname'), function (t) {
       var any = false;
       for (var n = t.nextSibling; n && !(n.classList && n.classList.contains('cr_tabname')); n = n.nextSibling) if (n.classList && n.classList.contains('cr_box') && showing(n)) any = true;
@@ -1419,6 +1497,8 @@
     if (!el) return;
     var body = el.querySelector('.cr_body'), foot = el.querySelector('.cr_foot'), top = body.scrollTop, keep = tab;
     body.textContent = ''; foot.textContent = ''; meter = null;
+    var bar = el.querySelector('.cr_ctx'); if (!bar) { bar = h('div', 'cr_ctx'); el.insertBefore(bar, body); }
+    ctxBar(bar);
     [].forEach.call(el.querySelectorAll('.cr_tabs div'), function (d) { d.className = d.getAttribute('data-tab') === tab && !find ? 'on' : ''; });
     if (!G.Project || !M.isCpm()) { body.appendChild(h('p', 'cr_hint', T('need.cpm'))); return; }
     try {
@@ -1450,13 +1530,13 @@
     head.appendChild(icon('precision_manufacturing')); head.appendChild(h('b', '', T('title'))); head.appendChild(x);
     TABS.forEach(function (tb) {
       var d = h('div', '', T('tab.' + tb)); d.setAttribute('data-tab', tb); d.title = T('tab.' + tb + '.tip');
-      d.onclick = function () { tab = tb; status = ''; find = ''; fin.value = ''; draw(); };
+      d.onclick = function () { tab = tb; status = ''; find = ''; fin.value = ''; el.querySelector('.cr_body').scrollTop = 0; draw(); };
       tabs.appendChild(d);
     });
     fin.type = 'text'; fin.placeholder = T('find'); fin.oninput = function () { find = fin.value; draw(); };
     fin.onkeydown = function (e) { e.stopPropagation(); if (e.key === 'Escape') { fin.value = ''; find = ''; draw(); fin.blur(); } };
     fbox.appendChild(icon('search')); fbox.appendChild(fin);
-    el.appendChild(head); el.appendChild(tabs); el.appendChild(fbox); el.appendChild(h('div', 'cr_body')); el.appendChild(h('div', 'cr_foot'));
+    el.appendChild(head); el.appendChild(tabs); el.appendChild(fbox); el.appendChild(h('div', 'cr_ctx')); el.appendChild(h('div', 'cr_body')); el.appendChild(h('div', 'cr_foot'));
     document.body.appendChild(el);
     var pos = null; try { pos = JSON.parse(localStorage.getItem(POS)); } catch (e) { }
     place(pos);
@@ -1489,16 +1569,16 @@
   api.reachOf = reachOf; api.stretchNow = stretchNow; api.poseOf = poseOf; api.limbOf = limbOf; api.pick = function (c) { chosen = c ? c.uuid : null; later(); };
   /** for the other modules of the window (rig_moves, anim_kit): this file's helpers and its window pieces */
   api.u = { T: T, quick: quick, fail: fail, r4: r4, num: num, node: node, sampled: sampled, placeOf: placeOf, frameTimes: frameTimes, thin: thin, setKeys: setKeys, keyAt: keyAt,
-    needAnim: needAnim, unwrap: unwrap, hasKeys: hasKeys, keysOf: keysOf, valueAt: valueAt, copyKeys: copyKeys, within: within, current: current, label: label, later: later, isEff: isEff,
+    needAnim: needAnim, animWhy: animWhy, unwrap: unwrap, hasKeys: hasKeys, keysOf: keysOf, valueAt: valueAt, copyKeys: copyKeys, within: within, current: current, label: label, later: later, isEff: isEff,
     isUnder: isUnder, sides: sides, typeOf: typeOf, HAND: HAND, FOOT: FOOT };
-  api.ui = { h: h, icon: icon, chip: chip, chips: chips, row: row, rows: rows, sec: sec, line: line, numIn: numIn, guard: guard };
+  api.ui = { h: h, icon: icon, chip: chip, chips: chips, row: row, rows: rows, sec: sec, line: line, numIn: numIn, guard: guard, group: group, sub: sub };
 
   api.install = function () {
     patchIK();
     style();
     hraf = requestAnimationFrame(hframe);
     var on = function (ev, fn) { G.Blockbench.on(ev, fn); cleanups.push(function () { try { G.Blockbench.removeListener(ev, fn); } catch (e) { } }); };
-    ['update_selection', 'undo', 'redo', 'finished_edit', 'select_animation', 'select_project'].forEach(function (ev) { on(ev, function () { if (el) later(); }); });
+    ['update_selection', 'undo', 'redo', 'finished_edit', 'select_animation', 'select_mode', 'select_project'].forEach(function (ev) { on(ev, function () { if (el) later(); }); });
     on('select_mode', function () { if (pv && !switching && !G.Modes.animate) api.stopSeeing(); else if (el) later(); });
     on('unselect_project', function () { reachCache = {}; status = ''; api.stopSeeing(true); dropHandles(); });
     on('close_project', function () { reachCache = {}; status = ''; api.stopSeeing(true); dropHandles(); });

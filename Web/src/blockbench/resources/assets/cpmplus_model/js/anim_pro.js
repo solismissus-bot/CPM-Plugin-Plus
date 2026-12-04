@@ -88,7 +88,7 @@
   function run(id, fn, flags) {
     flags = flags || {};
     var anim = U.needAnim();
-    if (!anim) return U.fail(T('err.anim'));
+    if (!anim) return U.fail(U.animWhy());
     var ns = flags.nodes || targets(anim);
     if (!ns.length) return U.fail(T('err.pick'));
     var len = anim.length || 0, sp = flags.whole ? [0, len] : span(anim, flags.a, flags.b), times = kit().grid(anim, sp[0], sp[1]);
@@ -279,7 +279,7 @@
   function putKey(ba, ch, t, v) { var kf = ba.createKeyframe({ x: U.r4(v[0]), y: U.r4(v[1]), z: U.r4(v[2]) }, t, ch, false, false); if (kf) { kf.interpolation = 'linear'; if (ch === 'scale') kf.uniform = false; } return kf; }
   function timeEdit(id, fn) {
     var anim = U.needAnim();
-    if (!anim) return U.fail(T('err.anim'));
+    if (!anim) return U.fail(U.animWhy());
     var fps = Math.max(1, anim.snapping || 20), snap = function (t) { return Math.round(t * fps) / fps; }, before = anim.length || 0, n = 0;
     everyKey(anim, function () { n++; });
     if (!n) return U.fail(T('err.keys'));
@@ -337,7 +337,7 @@
   /** -> [{level: 'ok' | 'warn' | 'bad', text, fixName, fix}] */
   api.check = function () {
     var anim = U.needAnim(), out = [];
-    if (!anim) return [{ level: 'bad', text: T('err.anim') }];
+    if (!anim) return [{ level: 'bad', text: U.animWhy() }];
     var fps = Math.max(1, anim.snapping || 20), len = anim.length || 0, ns = animated(anim), snap = function (t) { return Math.round(t * fps) / fps; };
     var fixed = function (name, fn) { return function () { M.edit(T('chk.undo', name), { animations: [anim] }, fn); preview(); }; };
     var parts = ns.filter(function (n) { return n instanceof G.Group; });
@@ -393,54 +393,61 @@
   // =================================================================== the tab
   var found = null;
   api.advTab = function (body, ui, anim) {
-    var h = ui.h, ns = anim ? targets(anim) : picked(), box, why = !anim ? T('err.anim') : !ns.length ? T('err.pick') : '', awhy = !anim ? T('err.anim') : '';
+    var h = ui.h, ns = anim ? targets(anim) : picked(), box, why = !anim ? U.animWhy() : !ns.length ? T('err.pick') : '', awhy = !anim ? U.animWhy() : '';
     var set = function (k) { return function (v) { st[k] = v; }; }, redo = function (k, v) { return function () { st[k] = v; U.later(); }; };
     var go = function (id, w) { return ui.chip(T('go'), false, function () { api.tool(id); }, '', w == null ? why : w); };
-    var tool = function (id) { return ui.chip(T('t.' + id), false, function () { api.tool(id); }, T('t.' + id + '.tip'), why); };
+    var act = function (fn) { return ui.chip(T('go'), false, fn, '', awhy); };
     var num = function (k, min, max, step, tip) { return ui.numIn(st[k], min, max, step, set(k), tip); };
-    box = ui.sec(body, 'keys', T('sec.keys'));
+    var on = st.all ? T('on.all', ns.length) : ns.length ? T('on.picked', ns.length, namesOf(ns)) : T('on.none');
+    var sp = anim ? span(anim, st.a, st.b) : null, whole = st.a == null && st.b == null;
+    var where = !anim ? '' : whole ? T('span.whole', U.num(anim.length || 0)) : T('span.part', U.num(sp[0]), U.num(sp[1]));
+    // ---- where the tools apply: one card, always in sight above the bands of tools
+    box = h('div', 'cr_card'); box.title = T('where.tip'); body.appendChild(box);
+    box.appendChild(h('b', '', T('where')));
     box.appendChild(h('p', 'cr_hint', T('hint')));
-    box.appendChild(h('p', 'cr_hint', st.all ? T('on.all', ns.length) : ns.length ? T('on.picked', ns.length, namesOf(ns)) : T('on.none')));
+    box.appendChild(h('p', 'cr_hint', on));
     ui.chips(box, CH.map(function (ch) { return ui.chip(T('ch.' + ch), st[ch], redo(ch, !st[ch]), T('ch.tip')); }).concat([ui.chip(T('all'), st.all, redo('all', !st.all), T('all.tip'))]));
     if (anim) {
-      var sp = span(anim, st.a, st.b), whole = st.a == null && st.b == null;
-      box.appendChild(h('p', 'cr_hint', whole ? T('span.whole', U.num(anim.length || 0)) : T('span.part', U.num(sp[0]), U.num(sp[1]))));
+      box.appendChild(h('p', 'cr_hint', where));
       ui.chips(box, [
         ui.chip(T('span.a'), false, function () { st.a = G.Timeline.time; U.later(); }, T('span.a.tip')),
         ui.chip(T('span.b'), false, function () { st.b = G.Timeline.time; U.later(); }, T('span.b.tip')),
         ui.chip(T('span.all'), whole, function () { st.a = st.b = null; U.later(); }, T('span.all.tip'))]);
     }
-    box = ui.sec(body, 'ktime', T('sec.time'), true);
-    ui.chips(box, [tool('reverse'), ui.chip(T('t.pingpong'), false, function () { api.pingpong(); }, T('t.pingpong.tip'), awhy)]);
-    box.appendChild(ui.line(T('t.roll'), [num('by', -30, 30, 0.05), num('per', -5, 5, 0.05, T('roll.per')), go('roll')], T('t.roll.tip'), T('roll.note')));
-    box.appendChild(ui.line(T('t.speed'), [num('f', 0.1, 10, 0.25), go('speed')], T('t.speed.tip'), T('speed.note')));
-    box.appendChild(ui.line(T('t.stretch'), [num('f2', 0.1, 10, 0.25), ui.chip(T('go'), false, function () { api.stretch(); }, '', awhy)], T('t.stretch.tip'), T('stretch.note')));
-    box.appendChild(ui.line(T('time.at'), [num('hold', 0.05, 30, 0.05), ui.chip(T('t.insert'), false, function () { api.insertTime(); }, T('t.insert.tip'), awhy), ui.chip(T('t.cut'), false, function () { api.cutTime(); }, T('t.cut.tip'), awhy)], T('time.at.tip'), T('time.at.note')));
-    box = ui.sec(body, 'kval', T('sec.values'), true);
-    box.appendChild(ui.line(T('t.amplify'), [num('pct', 0, 500, 10), go('amplify')], T('t.amplify.tip'), T('amplify.note')));
-    box.appendChild(ui.line(T('t.offset'), [num('x', -4096, 4096, 0.5, 'X'), num('y', -4096, 4096, 0.5, 'Y'), num('z', -4096, 4096, 0.5, 'Z'), go('offset')], T('t.offset.tip'), T('offset.note')));
-    box.appendChild(ui.line(T('t.round'), [num('step', 0.01, 180, 0.5), go('round')], T('t.round.tip')));
-    box.appendChild(ui.line(T('t.clamp'), [num('lo', -4096, 4096, 1), num('hi', -4096, 4096, 1), go('clamp')], T('t.clamp.tip')));
-    ui.chips(box, [tool('flip'), tool('freeze')].concat(['xy', 'xz', 'yz'].map(function (ax) {
+    var band = function (id, key) { return ui.sec(body, id, T(key), true, T(key + '.sub')); };
+    box = band('ktime', 'sec.time');
+    box.appendChild(ui.line(T('t.reverse'), [go('reverse')], T('t.reverse.tip')));
+    box.appendChild(ui.line(T('t.pingpong'), [act(function () { api.pingpong(); })], T('t.pingpong.tip')));
+    box.appendChild(ui.line(T('t.roll'), [num('by', -30, 30, 0.05, T('roll.by')), num('per', -5, 5, 0.05, T('roll.per')), go('roll')], T('t.roll.tip')));
+    box.appendChild(ui.line(T('t.speed'), [num('f', 0.1, 10, 0.25, T('f.times')), go('speed')], T('t.speed.tip'), T('speed.note')));
+    box.appendChild(ui.line(T('t.stretch'), [num('f2', 0.1, 10, 0.25, T('f.times')), act(function () { api.stretch(); })], T('t.stretch.tip')));
+    box.appendChild(ui.line(T('time.at'), [num('hold', 0.05, 30, 0.05, T('f.sec')), ui.chip(T('t.insert'), false, function () { api.insertTime(); }, T('t.insert.tip'), awhy), ui.chip(T('t.cut'), false, function () { api.cutTime(); }, T('t.cut.tip'), awhy)], T('time.at.tip')));
+    box = band('kval', 'sec.values');
+    box.appendChild(ui.line(T('t.amplify'), [num('pct', 0, 500, 10, T('f.pct')), go('amplify')], T('t.amplify.tip'), T('amplify.note')));
+    box.appendChild(ui.line(T('t.offset'), [num('x', -4096, 4096, 0.5, 'X'), num('y', -4096, 4096, 0.5, 'Y'), num('z', -4096, 4096, 0.5, 'Z'), go('offset')], T('t.offset.tip')));
+    box.appendChild(ui.line(T('t.round'), [num('step', 0.01, 180, 0.5, T('f.step')), go('round')], T('t.round.tip')));
+    box.appendChild(ui.line(T('t.clamp'), [num('lo', -4096, 4096, 1, T('f.lo')), num('hi', -4096, 4096, 1, T('f.hi')), go('clamp')], T('t.clamp.tip')));
+    box.appendChild(ui.line(T('t.flip'), [go('flip')], T('t.flip.tip')));
+    box.appendChild(ui.line(T('t.freeze'), [go('freeze')], T('t.freeze.tip')));
+    box.appendChild(ui.line(T('t.swap'), ['xy', 'xz', 'yz'].map(function (ax) {
       return ui.chip(T('swap.ax', ax.charAt(0).toUpperCase(), ax.charAt(1).toUpperCase()), false, function () { api.tool('swap', { axes: ax }); }, T('t.swap.tip'), why);
-    })));
-    box = ui.sec(body, 'kfin', T('sec.finish'), true);
-    box.appendChild(ui.line(T('t.smooth'), [num('n', 1, 20, 1), go('smooth')], T('t.smooth.tip')));
-    box.appendChild(ui.line(T('t.noise'), [num('amp', 0.1, 90, 0.5, T('noise.amp')), num('sp', 0.25, 20, 0.25, T('noise.sp')), go('noise')], T('t.noise.tip'), T('noise.note')));
-    box.appendChild(ui.line(T('t.steps'), [num('frames', 2, 20, 1), go('steps')], T('t.steps.tip')));
-    box.appendChild(ui.line(T('t.close'), [num('blend', 0.05, 10, 0.05), go('close')], T('t.close.tip'), T('close.note')));
+    }), T('t.swap.tip')));
+    box = band('kfin', 'sec.finish');
+    box.appendChild(ui.line(T('t.smooth'), [num('n', 1, 20, 1, T('f.force')), go('smooth')], T('t.smooth.tip')));
+    box.appendChild(ui.line(T('t.noise'), [num('amp', 0.1, 90, 0.5, T('noise.amp')), num('sp', 0.25, 20, 0.25, T('noise.sp')), go('noise')], T('t.noise.tip')));
+    box.appendChild(ui.line(T('t.steps'), [num('frames', 2, 20, 1, T('f.frames')), go('steps')], T('t.steps.tip')));
+    box.appendChild(ui.line(T('t.close'), [num('blend', 0.05, 10, 0.05, T('f.sec')), go('close')], T('t.close.tip'), T('close.note')));
     box.appendChild(ui.line(T('t.desync'), [num('vt', 0, 10, 0.05, T('desync.vt')), num('vp', 0, 100, 5, T('desync.vp')), go('desync')], T('t.desync.tip'), T('desync.note')));
-    box.appendChild(ui.line(T('t.bake'), [num('every', 1, 20, 1), go('bake')], T('t.bake.tip')));
-    box.appendChild(h('p', 'cr_hint', T('curve.hint')));
-    ui.chips(box, CURVE_IDS.map(function (id) { return ui.chip(T('cv.' + id), false, function () { api.tool('curve', { curve: id }); }, T('t.curve.tip'), why); }));
-    box = ui.sec(body, 'kfx', T('sec.formula'), true);
+    box.appendChild(ui.line(T('t.bake'), [num('every', 1, 20, 1, T('f.frames')), go('bake')], T('t.bake.tip')));
+    box.appendChild(ui.line(T('t.curve'), CURVE_IDS.map(function (id) { return ui.chip(T('cv.' + id), false, function () { api.tool('curve', { curve: id }); }, T('t.curve.tip'), why); }), T('t.curve.tip')));
+    box = band('kfx', 'sec.formula');
     box.appendChild(h('p', 'cr_hint', T('fx.hint')));
     ui.chips(box, CH.map(function (ch) { return ui.chip(T('ch.' + ch), st.fch === ch, redo('fch', ch)); }).concat(['x', 'y', 'z'].map(function (ax) { return ui.chip(ax.toUpperCase(), st.fax === ax, redo('fax', ax)); })));
     var fx = h('input', 'cr_txt'); fx.type = 'text'; fx.value = st.fx; fx.spellcheck = false;
     fx.oninput = function () { st.fx = fx.value; }; fx.onkeydown = function (e) { e.stopPropagation(); };
     box.appendChild(ui.line(T('t.formula'), [fx, go('formula')], T('t.formula.tip')));
-    box = ui.sec(body, 'kcheck', T('sec.check'));
-    ui.rows(box, [{ icon: 'rule', name: T('chk'), desc: T('chk.desc'), ready: !!anim, why: T('err.anim'), run: function () { found = api.check(); } }]);
+    box = ui.sec(body, 'kcheck', T('sec.check'), true, T('sec.check.sub'));
+    ui.rows(box, [{ icon: 'rule', name: T('chk'), desc: T('chk.desc'), ready: !!anim, why: U.animWhy(), run: function () { found = api.check(); } }]);
     (found || []).forEach(function (f) {
       var it = h('div', 'cr_item ' + f.level);
       it.appendChild(ui.icon(f.level === 'ok' ? 'check_circle' : f.level === 'bad' ? 'error' : 'warning'));
