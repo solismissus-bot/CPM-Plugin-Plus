@@ -57,5 +57,6 @@
 	"cpmplus.w5effects.solid.multi.many": "%s peças têm várias cores; vão ficar todas em %s.",
 	"cpmplus.w5effects.solid.multi.cand": "%s cubo(s) de cor única ficam com a cor deles.",
 	"cpmplus.w5effects.solid.multi.color": "Cor",
-	"cpmplus.w5effects.solid.multi.convert": "Virar cor sólida"
+	"cpmplus.w5effects.solid.multi.convert": "Virar cor sólida",
+	"cpmplus.w5effects.recolor.many": "Os %s cubos selecionados ficam com o Filtro de Cor nesta cor (liga o filtro nos que estavam sem). A cor aparece neles enquanto você escolhe; Cancelar deixa como estava."
 }

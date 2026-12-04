@@ -13,7 +13,7 @@
   "cpmplus.rigpro.react.preset.neck": "Neck or spine follows the look",
   "cpmplus.rigpro.react.preset.neck.help": "Each part turns a share of where the head looks. Select the neck bones (from the body to the head). The real head should sit inside the last bone.",
   "cpmplus.rigpro.react.preset.hang": "Hair and ears keep hanging",
-  "cpmplus.rigpro.react.preset.hang.help": "When the head looks up or down the parts turn the other way and keep hanging down (no going through the chest). Each part's pivot should be where it attaches to the head.",
+  "cpmplus.rigpro.react.preset.hang.help": "When the head looks up or down the parts turn the other way and keep hanging down (no going through the chest). Each part's pivot should be where it attaches to the head. Parts on the back (pivot behind the head) only hang when looking up and a fringe (pivot in front) only when looking down, so they never go into the head.",
   "cpmplus.rigpro.react.preset.droop": "Wings droop at low health",
   "cpmplus.rigpro.react.preset.droop.help": "At low health the parts droop towards the ground, turning about their own pivot. At full health they stay as you modelled them.",
   "cpmplus.rigpro.react.preset.glow": "Glow in the dark",

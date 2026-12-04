@@ -266,6 +266,18 @@ public final class ReactToGame {
 		return KeyData.of(RigMath.snap(t, SNAP), "linear", RigMath.clean(v[0]), RigMath.clean(v[1]), RigMath.clean(v[2]));
 	}
 
+	/**
+	 * CPM+ (beta44): +1 when the part hangs on the back of the head, -1 on the front (fringe), 0 on the sides / top:
+	 * its pivot seen from the middle of the vanilla head box (Blockbench space, front = -Z), mostly along Z.
+	 */
+	static int hangSide(Group g, Group head) {
+		if (head == null || g.origin == null)return 0;
+		double cx = head.origin != null ? head.origin.x : 0, cz = head.origin != null ? head.origin.z : 0;
+		double dx = g.origin.x - cx, dz = g.origin.z - cz;
+		if (Math.abs(dz) < 2 || Math.abs(dz) < Math.abs(dx))return 0;
+		return dz > 0 ? 1 : -1;
+	}
+
 	static List<KeyData> keys3(double[] a, double[] mid, double[] b) {
 		List<KeyData> l = new ArrayList<>();
 		l.add(key(0, a));
@@ -423,6 +435,12 @@ public final class ReactToGame {
 					double[] counter = RigGeom.mul(RigGeom.mul(RigMath.transpose(q), RigMath.rotX(-vals[s])), q);
 					ks[s] = RigMath.keyFor(rest, RigGeom.mul(counter, mRest));
 				}
+				// CPM+ (beta44): a part on the back of the head kept still in the world goes INTO the head when looking
+				// down, a fringe when looking up (2.8 px for a 6 px lock, ESTUDO rodada 15): that side keeps the head's
+				// turn. Time 0 = value 0 = pitch -90 = looking up (VanillaPose.HEAD_ROTATION_PITCH).
+				int side = hangSide(g, head);
+				if (side > 0)ks[2] = ks[1];
+				else if (side < 0)ks[0] = ks[1];
 				pa.put(g, KeyMath.ROT, keys3(ks[0], ks[1], ks[2]));
 			}
 			if (!outside.isEmpty())r.warn("notInHead", t("cpmplus.rigpro.react.warn.notInHead", names(outside)));
@@ -867,18 +885,20 @@ public final class ReactToGame {
 	/** CPM+ &gt; Animação &gt; 'Reagir ao jogo…' (also the group right-click menu) */
 	public static void open() {
 		String prevMode = FollowPart.modeId();
+		// CPM+ (beta44): read the selection BEFORE entering Animate mode (Blockbench keeps only the first of several
+		// selected groups when the mode changes: 'Cabelo pendurado' on 3 locks got only the first one)
+		List<Group> parts = new ArrayList<>(AnimToolSupport.selectedGroups());
 		enterAnimateMode();
 		Animation sel = Animation.selected;
 		if (sel != null && driverOf(sel) != null) {
 			openEdit(sel);
 			return;
 		}
-		openCreate(prevMode);
+		openCreate(prevMode, parts);
 	}
 
 	/** @param prevMode the mode to go back to when the dialog is cancelled (null = stay) */
-	static void openCreate(String prevMode) {
-		List<Group> parts = new ArrayList<>(AnimToolSupport.selectedGroups());
+	static void openCreate(String prevMode, List<Group> parts) {
 		if (parts.isEmpty()) {
 			PlusDialogs.block(t("cpmplus.rigpro.react.err.noParts"));
 			return;
@@ -1117,7 +1137,7 @@ public final class ReactToGame {
 			DomGlobal.setTimeout(x -> {
 				try {
 					unselectAnimation();
-					openCreate(null);
+					openCreate(null, new ArrayList<>(AnimToolSupport.selectedGroups()));
 				} catch (Throwable e) {
 					DomGlobal.console.warn(e);
 				}

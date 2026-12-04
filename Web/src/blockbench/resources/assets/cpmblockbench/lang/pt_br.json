@@ -48,5 +48,6 @@
   "bb-label.autoFix.stagedAnim": "Base de Animação Encenada",
   "bb-label.warn.unknownAnimation": "Tipo de Animação Desconhecido (%s)",
   "bb-label.language.reloadRequired.desc": "Por favor, reinicie o Blockbench para aplicar a mudança de idioma.",
-  "bb-tooltip.export.renameGroup": "Renomeie o grupo para o tipo selecionado\\Se um grupo com o mesmo nome já existir, a ação falhará."
+  "bb-tooltip.export.renameGroup": "Renomeie o grupo para o tipo selecionado\\Se um grupo com o mesmo nome já existir, a ação falhará.",
+  "bb-button.recolor.set": "Cor do filtro..."
 }

@@ -99,6 +99,8 @@ public final class SolidColor {
 
 	private static int changeCounter;
 	private static final Map<String, Object[]> texCache = new HashMap<>();
+	/** texture uuid + texel rects -> {pixels object it was read from, dominant rgb} */
+	private static final Map<String, Object[]> domCache = new HashMap<>();
 
 	private SolidColor() {
 	}
@@ -121,11 +123,13 @@ public final class SolidColor {
 
 	public static void uninstall() {
 		texCache.clear();
+		domCache.clear();
 	}
 
 	static void invalidateCache() {
 		changeCounter++;
 		texCache.clear();
+		domCache.clear();
 	}
 
 	// ====================================================================== detection
@@ -211,6 +215,7 @@ public final class SolidColor {
 		Object[] e = texCache.get(t.uuid);
 		if (e != null && ((Integer) e[0]) == changeCounter && e[2] == Js.asPropertyMap(t).get("source"))return e[1];
 		Object px = W5EffectsNatives.readTexture(t);
+		domCache.clear();// never keep an old pixel copy alive (an 8k texture is 256 MB)
 		texCache.put(t.uuid, new Object[] {changeCounter, px, Js.asPropertyMap(t).get("source")});
 		return px;
 	}
@@ -385,8 +390,16 @@ public final class SolidColor {
 			if (t == null)return def;
 			Object px = pixels(t);
 			if (px == null)return def;
-			JsPropertyMap<Object> s = scan(px, rects(c, t, px), 1);
-			int rgb = (int) Js.asDouble(s.get("dominant"));
+			double[] rc = rects(c, t, px);
+			// beta44: copies of a part read the same texels; same pixels object = same texture state
+			String key = uuid + java.util.Arrays.toString(rc);
+			Object[] hit = domCache.get(key);
+			int rgb;
+			if (hit != null && hit[0] == px)rgb = (Integer) hit[1];
+			else {
+				rgb = (int) Js.asDouble(scan(px, rc, 1).get("dominant"));
+				domCache.put(key, new Object[] {px, rgb});
+			}
 			return rgb < 0 ? def : rgb;
 		} catch (Throwable e) {
 			return def;
@@ -599,7 +612,7 @@ public final class SolidColor {
 		}, o);
 	}
 
-	static int parseHex(String hex, int def) {
+	public static int parseHex(String hex, int def) {
 		if (hex == null)return def;
 		String h = hex.trim();
 		if (h.startsWith("#"))h = h.substring(1);

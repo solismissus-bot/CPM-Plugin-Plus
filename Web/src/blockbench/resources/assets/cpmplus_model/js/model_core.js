@@ -105,10 +105,22 @@
    * runs fn inside one undo entry. before / after: Blockbench undo aspects ({elements, outliner, textures, ...}); after
    * may be a function of fn's result (new elements). On an error the edit is cancelled and the error rethrown.
    */
+  /**
+   * Many keys at once. After every new key Blockbench measures the whole animation again (2 ms each on an animation
+   * with 13 thousand keys: a key tool on 255 pieces took 2 s). Once, at the end, gives the same length.
+   */
+  function manyKeys(anims, fn) {
+    var held = (anims || []).filter(function (a) { return a && typeof a.setLength === 'function' && !a.setLength.__cpmplusHeld; }).map(function (a) {
+      var own = Object.prototype.hasOwnProperty.call(a, 'setLength'), was = a.setLength, stub = function () { };
+      stub.__cpmplusHeld = true; a.setLength = stub;
+      return function () { if (own) a.setLength = was; else delete a.setLength; try { a.setLength(); } catch (e) { } };
+    });
+    try { return fn(); } finally { held.forEach(function (back) { back(); }); }
+  }
   function edit(name, before, fn, after) {
     G.Undo.initEdit(before);
     var r;
-    try { r = fn(); }
+    try { r = before && before.animations ? manyKeys(before.animations, fn) : fn(); }
     catch (e) { try { G.Undo.cancelEdit(); } catch (x) { } throw e; }
     var aft = typeof after === 'function' ? after(r) : (after || before);
     G.Undo.finishEdit(name, aft);

@@ -13,7 +13,7 @@
   "cpmplus.rigpro.react.preset.neck": "Pescoço ou coluna segue o olhar",
   "cpmplus.rigpro.react.preset.neck.help": "Cada peça gira um pedaço do olhar da cabeça. Selecione os ossos do pescoço (do corpo até a cabeça). A cabeça de verdade deve ficar dentro do último osso.",
   "cpmplus.rigpro.react.preset.hang": "Cabelo e orelhas ficam pendurados",
-  "cpmplus.rigpro.react.preset.hang.help": "Quando a cabeça olha para cima ou para baixo, as peças giram ao contrário e continuam caindo para baixo (não atravessam o peito). O pivô de cada peça deve ficar onde ela prende na cabeça.",
+  "cpmplus.rigpro.react.preset.hang.help": "Quando a cabeça olha para cima ou para baixo, as peças giram ao contrário e continuam caindo para baixo (não atravessam o peito). O pivô de cada peça deve ficar onde ela prende na cabeça. Peças de trás (pivô atrás da cabeça) só ficam penduradas olhando para cima e a franja (pivô na frente) só olhando para baixo, para não entrarem na cabeça.",
   "cpmplus.rigpro.react.preset.droop": "Asas caem com pouca vida",
   "cpmplus.rigpro.react.preset.droop.help": "Com a vida baixa as peças caem em direção ao chão, girando no próprio pivô. Com a vida cheia ficam como você modelou.",
   "cpmplus.rigpro.react.preset.glow": "Brilhar no escuro",

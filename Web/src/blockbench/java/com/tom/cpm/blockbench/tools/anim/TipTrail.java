@@ -81,9 +81,27 @@ public final class TipTrail {
 	private static String key() {
 		Animation a = Animation.selected;
 		StringBuilder sb = new StringBuilder(a != null ? a.uuid + ":" + a.length : "-");
-		for (Group g : AnimToolSupport.selectedGroups())sb.append('|').append(g.uuid);
+		for (Group g : parts())sb.append('|').append(g.uuid);
 		return sb.toString();
 	}
+
+	/** the selected parts; with none, what each selected IK control pulls (beta44: the path of a hand / foot while its control is the thing selected) */
+	private static List<Group> parts() {
+		List<Group> l = AnimToolSupport.selectedGroups();
+		if (!l.isEmpty())return l;
+		elemental2.core.JsArray<Group> t = ikTips();
+		for (int i = 0; i < t.length; i++)l.add(t.getAt(i));
+		return l;
+	}
+
+	private static native elemental2.core.JsArray<Group> ikTips() /*-{
+		var w = $wnd, out = [];
+		((w.Outliner && w.Outliner.selected) || []).forEach(function (n) {
+			var g = w.NullObject && n instanceof w.NullObject && n.ik_target ? w.OutlinerNode.uuids[n.ik_target] : null;
+			if (g && g instanceof w.Group && out.indexOf(g) < 0) out.push(g);
+		});
+		return out;
+	}-*/;
 
 	/** recomputes and draws (force: even when the animation / selection did not change) */
 	public static Result refresh(boolean force) {
@@ -94,7 +112,7 @@ public final class TipTrail {
 		clear();
 		if (!on || !CPMCodec.isCPM() || !AnimToolSupport.animateMode())return r;
 		Animation a = Animation.selected;
-		List<Group> parts = AnimToolSupport.selectedGroups();
+		List<Group> parts = parts();
 		if (a == null || parts.isEmpty() || a.length < 1e-4)return r;
 		if (parts.size() > 12)parts = parts.subList(0, 12);
 		int samples = Math.max(8, Math.min(400, (int) Math.round(a.length * 60)));

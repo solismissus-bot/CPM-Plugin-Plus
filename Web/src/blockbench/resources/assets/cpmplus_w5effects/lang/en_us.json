@@ -57,5 +57,6 @@
 	"cpmplus.w5effects.solid.multi.many": "%s parts have several colours; they will become all %s.",
 	"cpmplus.w5effects.solid.multi.cand": "%s single-colour cube(s) keep their own colour.",
 	"cpmplus.w5effects.solid.multi.color": "Colour",
-	"cpmplus.w5effects.solid.multi.convert": "Turn into solid colour"
+	"cpmplus.w5effects.solid.multi.convert": "Turn into solid colour",
+	"cpmplus.w5effects.recolor.many": "The %s selected cubes get the Color Filter in this colour (it is turned on where it was off). They show the colour while you pick; Cancel leaves them as they were."
 }

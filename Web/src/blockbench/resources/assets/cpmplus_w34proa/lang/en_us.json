@@ -1,5 +1,7 @@
 {
   "cpmplus.w34proa.ground.menu": "Moving ground (check foot sliding)",
+  "cpmplus.gamePose.menu": "Body in the game pose (preview)",
+  "cpmplus.gamePose.menu.desc": "In Animate mode the player body takes the pose Minecraft gives it in the state of the selected animation: walking, running and crouch-walking swing arms and legs like the game; crouching leans; swimming, crawling and elytra flying lie face down; sleeping lies on the back; dying falls on the left side; riding sits. Works for physics layers too. View only: nothing goes into the file.",
   "cpmplus.w34proa.ground.menu.desc": "Shows a checkered floor that moves backwards at Minecraft's speed while the animation plays (or while you drag the playhead). A foot on the ground must move along with the squares; if it slides, the stride does not match the speed. View only: the model does not change.",
   "cpmplus.w34proa.ground.onHint": "Moving ground on (%s). Play the animation: a foot on the ground must move along with the squares. Change it in CPM+ > Animation > Ground speed.",
   "cpmplus.w34proa.ground.speed.menu": "Ground speed...",

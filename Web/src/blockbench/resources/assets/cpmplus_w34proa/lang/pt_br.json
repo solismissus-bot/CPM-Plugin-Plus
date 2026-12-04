@@ -1,5 +1,7 @@
 {
   "cpmplus.w34proa.ground.menu": "Chão andando (ver se o pé escorrega)",
+  "cpmplus.gamePose.menu": "Corpo na pose do jogo (prévia)",
+  "cpmplus.gamePose.menu.desc": "No Animar, o corpo do jogador fica na pose que o Minecraft dá no estado da animação selecionada: andar, correr e agachar andando balançam braços e pernas como no jogo; agachado inclina; nadando, rastejando e voando de élitro deita de bruços; dormindo deita de costas; morrendo cai sobre o lado esquerdo; montado senta. Também vale para as camadas de física. Só mostra: não vai pro arquivo.",
   "cpmplus.w34proa.ground.menu.desc": "Mostra um chão quadriculado que anda para trás na velocidade do Minecraft enquanto a animação toca (ou quando você arrasta a agulha). Pé que está no chão tem que andar junto com os quadrados; se escorregar, a passada não bate com a velocidade. Só para ver: não muda o modelo.",
   "cpmplus.w34proa.ground.onHint": "Chão andando ligado (%s). Toque a animação: o pé no chão tem que andar junto com os quadrados. Troque em CPM+ > Animação > Velocidade do chão.",
   "cpmplus.w34proa.ground.speed.menu": "Velocidade do chão...",

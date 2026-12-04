@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.function.Consumer;
 
 import com.tom.cpl.util.ItemSlot;
 import com.tom.cpm.blockbench.convert.ProjectConvert;
@@ -15,7 +16,6 @@ import com.tom.cpm.blockbench.proxy.Action.Toggle;
 import com.tom.cpm.blockbench.proxy.Animation;
 import com.tom.cpm.blockbench.proxy.Cube;
 import com.tom.cpm.blockbench.proxy.Cube.CubeProperties;
-import com.tom.cpm.blockbench.proxy.Dialog;
 import com.tom.cpm.blockbench.proxy.Group;
 import com.tom.cpm.blockbench.proxy.Group.GroupProperties;
 import com.tom.cpm.blockbench.proxy.Interface;
@@ -35,8 +35,10 @@ import com.tom.cpm.blockbench.proxy.Undo;
 import com.tom.cpm.blockbench.proxy.Undo.UndoData;
 import com.tom.cpm.blockbench.proxy.Vectors.JsVec2;
 import com.tom.cpm.blockbench.proxy.Vectors.JsVec3;
-import com.tom.cpm.blockbench.proxy.jq.JQueryNode;
-import com.tom.cpm.blockbench.proxy.jq.JQueryNode.SpectrumInit;
+import com.tom.cpm.blockbench.tools.effects.SolidColor;
+import com.tom.cpm.blockbench.util.PlusDialogs;
+import com.tom.cpm.blockbench.util.PlusDialogs.FormOpts;
+import com.tom.cpm.blockbench.util.PlusDialogs.FormRow;
 import com.tom.cpm.blockbench.util.ConditionUtil;
 import com.tom.cpm.blockbench.util.PopupDialogs;
 import com.tom.cpm.blockbench.tools.model.PartsUndo;
@@ -202,16 +204,9 @@ public class BBActions {
 			a.name = I18n.get("label.cpm.glow");
 			a.description = "";
 			a.condition = new Action.Condition();
-			a.condition.method = c -> Outliner.selected.length == 1 && Outliner.selected[0] instanceof Cube;
-			a.onChange = v -> {
-				if(Outliner.selected.length == 1 && Outliner.selected[0] instanceof Cube) {
-					Cube cube = (Cube) Outliner.selected[0];
-					Undo.initEdit(UndoData.make(cube));
-					cube.glow = v;
-					Cube.preview_controller.updateGeometry(cube);
-					Undo.finishEdit(I18n.format("action.cpm.switch", I18n.get("label.cpm.glow")), UndoData.make(cube));
-				}
-			};
+			// CPM+ (beta44): every selected cube at once (a selected folder selects its cubes); mixed -> all on
+			a.condition.method = c -> !selectedCubes().isEmpty();
+			a.onChange = v -> editCubes(selectedCubes(), "action.cpm.switch", "label.cpm.glow", cube -> cube.glow = v);
 			glowButton = new Toggle(ID + "glow", a);
 			cpmMenu.add(glowButton);
 			PluginStart.cleanup.add(glowButton::delete);
@@ -222,16 +217,11 @@ public class BBActions {
 			a.name = I18n.get("label.cpm.recolor");
 			a.description = "";
 			a.condition = new Action.Condition();
-			a.condition.method = c -> Outliner.selected.length == 1 && Outliner.selected[0] instanceof Cube && !((Cube) Outliner.selected[0]).isColorCube();
-			a.onChange = v -> {
-				if(Outliner.selected.length == 1 && Outliner.selected[0] instanceof Cube) {
-					Cube cube = (Cube) Outliner.selected[0];
-					Undo.initEdit(UndoData.make(cube));
-					cube.toggleRecolor();
-					Cube.preview_controller.updateGeometry(cube);
-					Undo.finishEdit(I18n.format("action.cpm.switch", I18n.get("label.cpm.recolor")), UndoData.make(cube));
-				}
-			};
+			// CPM+ (beta44): every selected textured cube (a colour cube IS its colour: never switched off here)
+			a.condition.method = c -> !recolorable(selectedCubes()).isEmpty();
+			a.onChange = v -> editCubes(recolorable(selectedCubes()), "action.cpm.switch", "label.cpm.recolor", cube -> {
+				if(v != (cube.getRecolor() != -1))cube.toggleRecolor();
+			});
 			recolorButton = new Toggle(ID + "recolor", a);
 			cpmMenu.add(recolorButton);
 			PluginStart.cleanup.add(recolorButton::delete);
@@ -242,43 +232,10 @@ public class BBActions {
 			a.name = I18n.get("bb-button.recolor.set");
 			a.icon = "format_paint";
 			a.condition = new Action.Condition();
-			a.condition.method = c -> Outliner.selected.length == 1 && Outliner.selected[0] instanceof Cube && ((Cube) Outliner.selected[0]).canRecolor();
-			a.click = e -> {
-				Dialog.DialogProperties dctr = new Dialog.DialogProperties();
-				dctr.id = "cpm_pick_color";
-				dctr.title = I18n.get("label.cpm.changeColor");
-				dctr.setHtml("<p>" + I18n.formatBr("tooltip.cpm.recolor.colorbtn") + "<br><input type='text' id='cpm_recolor_picker' /></p>");// CPM+
-				dctr.singleButton = true;
-				dctr.buttons = new String[] {I18n.get("button.cpm.ok"), I18n.get("button.cpm.cancel")};
-				int[] newColor = new int[] {-1};
-				dctr.onConfirm = e_ -> {
-					Cube cube = (Cube) Outliner.selected[0];
-					Undo.initEdit(UndoData.make(cube));
-					cube.setRecolor(newColor[0]);
-					Cube.preview_controller.updateGeometry(cube);
-					Undo.finishEdit(I18n.format("action.cpm.set", I18n.get("label.cpm.recolor")), UndoData.make(cube));
-
-					return true;
-				};
-				dctr.onOpen = () -> {
-					Cube cube = (Cube) Outliner.selected[0];
-					int color = cube.getRecolor();
-					newColor[0] = color;
-
-					SpectrumInit si = new SpectrumInit();
-					si.preferredFormat = "hex";
-					si.showAlpha = false;
-					si.showInput = true;
-					si.color = String.format("#%06X", color);
-					si.change = si.hide = si.move = ci -> {
-						String c = ci.toHexString();
-						newColor[0] = Integer.valueOf(c.substring(1, 7), 16);
-					};
-
-					JQueryNode.jq("#cpm_recolor_picker").spectrum(si);
-				};
-				new Dialog(dctr).show();
-			};
+			// CPM+ (beta44): always there with any cube selected (it used to hide until the filter was on), every
+			// selected cube at once, the cubes show the colour while it is picked, Cancel puts everything back
+			a.condition.method = c -> !selectedCubes().isEmpty();
+			a.click = e -> openRecolorDialog(selectedCubes());
 			Action act = new Action(ID + "recolor_set", a);
 			PluginStart.cleanup.add(act::delete);
 			cpmMenu.add(act);
@@ -609,6 +566,74 @@ public class BBActions {
 			if(newGroups != null)newGroups.add(gr);
 			cube.applyTexture(tex, true);
 		}
+	}
+
+	// ====================================================================== CPM+ (beta44) glow / colour filter on many cubes
+
+	/** the selected cubes (Blockbench puts the cubes of a selected folder into the selection too) */
+	public static List<Cube> selectedCubes() {
+		List<Cube> l = new ArrayList<>();
+		OutlinerElement[] sel = Outliner.selected;
+		if(sel != null)for (OutlinerElement e : sel)if(e instanceof Cube)l.add((Cube) e);
+		return l;
+	}
+
+	static List<Cube> recolorable(List<Cube> cubes) {
+		List<Cube> l = new ArrayList<>();
+		for (Cube c : cubes)if(!c.isColorCube())l.add(c);
+		return l;
+	}
+
+	/** changes every cube in ONE undo entry ('Alternar Olhos Brilhantes' / 'Definir Filtro de Cor') */
+	static void editCubes(List<Cube> cubes, String actionKey, String nameKey, Consumer<Cube> change) {
+		if(cubes.isEmpty())return;
+		OutlinerElement[] arr = cubes.toArray(new OutlinerElement[0]);
+		Undo.initEdit(UndoData.make(arr));
+		for (Cube c : cubes) {
+			change.accept(c);
+			Cube.preview_controller.updateGeometry(c);
+		}
+		Undo.finishEdit(I18n.format(actionKey, I18n.get(nameKey)), UndoData.make(arr));
+	}
+
+	/**
+	 * 'Cor do filtro...': the picked colour shows on the cubes while the dialog is open; OK = one undo entry that turns
+	 * the filter on with that colour on every cube (a colour cube gets it as its colour); Cancel / Esc = as before.
+	 */
+	public static void openRecolorDialog(List<Cube> cubes) {
+		if(cubes.isEmpty())return;
+		Cube first = cubes.get(0);
+		int start = first.getRecolor() != -1 ? first.getRecolor() : SolidColor.dominantColorOr(first, SolidColor.FALLBACK);
+		Object[] raw = new Object[cubes.size()];
+		for (int i = 0; i < raw.length; i++)raw[i] = Js.asPropertyMap(cubes.get(i)).get("cpm_recolor");
+		Consumer<Boolean> restore = redraw -> {
+			for (int i = 0; i < raw.length; i++) {
+				Cube c = cubes.get(i);
+				if(raw[i] == null)Js.asPropertyMap(c).delete("cpm_recolor");
+				else Js.asPropertyMap(c).set("cpm_recolor", raw[i]);
+				if(redraw)Cube.preview_controller.updateGeometry(c);
+			}
+		};
+		int[] shown = {Integer.MIN_VALUE};
+		List<FormRow> rows = new ArrayList<>();
+		rows.add(FormRow.info("msg", null, cubes.size() == 1 ? I18n.get("tooltip.cpm.recolor.colorbtn") : I18n.format("cpmplus.w5effects.recolor.many", cubes.size())));
+		rows.add(FormRow.color("color", "label.cpm.changeColor", String.format("#%06X", start)));
+		FormOpts o = new FormOpts();
+		o.onCancel = () -> restore.accept(true);
+		o.onChange = fr -> {
+			int col = SolidColor.parseHex(fr.getColor("color"), start);
+			if(col == shown[0])return;
+			shown[0] = col;
+			for (Cube c : cubes) {
+				c.setRecolor(col);
+				Cube.preview_controller.updateGeometry(c);
+			}
+		};
+		PlusDialogs.form("cpm_pick_color", "label.cpm.changeColor", rows, fr -> {
+			int col = SolidColor.parseHex(fr.getColor("color"), start);
+			restore.accept(false);// the undo entry must start from the real state
+			editCubes(cubes, "action.cpm.set", "label.cpm.recolor", c -> c.setRecolor(col));
+		}, o);
 	}
 
 	public static enum BBGroups {

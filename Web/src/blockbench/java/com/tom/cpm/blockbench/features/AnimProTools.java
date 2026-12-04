@@ -12,6 +12,7 @@ import com.tom.cpm.blockbench.tools.anim.CurlChain;
 import com.tom.cpm.blockbench.tools.anim.FootSlip;
 import com.tom.cpm.blockbench.tools.anim.MovingGround;
 import com.tom.cpm.blockbench.tools.anim.SplitAnim;
+import com.tom.cpm.blockbench.tools.view.GamePosePreview;
 
 /**
  * CPM+ beta34 tools for complex rigs and animations (package M34-PROA), installed by W3AnimtoolsInstall:
@@ -41,6 +42,13 @@ public final class AnimProTools {
 		PlusMenus.add(PlusMenus.SUB_VIEW, ground);
 		PlusMenus.addToMenuBar(ground, "animation");
 		PlusMenus.addToMenuBar(speed, "animation");
+		// CPM+ (beta44) the body in the game's pose of the selected animation (swim / sleep / death turns included)
+		GamePosePreview.install();
+		Action.Toggle gamePose = PlusMenus.toggle("cpmplus_game_pose", "cpmplus.gamePose.menu", "accessibility_new", Cond.CPM_ONLY, GamePosePreview.isOn(), GamePosePreview::set);
+		GamePosePreview.setToggle(gamePose);
+		PlusMenus.add(PlusMenus.SUB_ANIM, gamePose);
+		PlusMenus.add(PlusMenus.SUB_VIEW, gamePose);
+		PlusMenus.addToMenuBar(gamePose, "animation");
 
 		// split a big animation (more than 255 moving parts: CPM writes the count as one byte)
 		Action split = PlusMenus.action("cpmplus_w34proa_split", "cpmplus.w34proa.split.menu", "call_split", Cond.CPM_ONLY, () -> Animation.selected != null, SplitAnim::openDialog);
@@ -58,6 +66,7 @@ public final class AnimProTools {
 
 		if (PlusTestHooks.active()) {
 			PlusTestHooks.register("w34proa.ground", MovingGround::hook);
+			PlusTestHooks.register("gamePose", GamePosePreview::hook);
 			PlusTestHooks.register("w34proa.footSlip", FootSlip::hook);
 			PlusTestHooks.register("w34proa.split", SplitAnim::hook);
 			PlusTestHooks.register("w34proa.curl", CurlChain::hook);
@@ -73,6 +82,7 @@ public final class AnimProTools {
 
 	public static void uninstall() {
 		MovingGround.uninstall();
+		GamePosePreview.uninstall();
 	}
 
 	private static native Menu protoMenu(String cls) /*-{

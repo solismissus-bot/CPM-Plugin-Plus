@@ -109,6 +109,7 @@ import elemental2.promise.Promise.PromiseExecutorCallbackFn.RejectCallbackFn;
 import elemental2.promise.Promise.PromiseExecutorCallbackFn.ResolveCallbackFn;
 import jsinterop.base.Js;
 import jsinterop.base.JsPropertyMap;
+import elemental2.core.JsArray;
 
 public class BlockbenchExport {
 	private final Editor editor;
@@ -126,6 +127,8 @@ public class BlockbenchExport {
 	private List<String> animsResampled = new ArrayList<>();
 	private List<String> animsFastRot = new ArrayList<>();
 	private boolean warnRootVis, warnScale0;
+	/** CPM+ (beta44): IK of the animation being converted (IkTools.sample), null = none */
+	private JsPropertyMap<Object> curIk;
 	// CPM+ : model / texture export state (validation report)
 	private Set<String> unknownTextures = new HashSet<>();
 	private List<String> badTextureCubes = new ArrayList<>();
@@ -948,13 +951,20 @@ public class BlockbenchExport {
 			OutlinerElement[] els = Outliner.elements;
 			if(els != null) {
 				List<String> unsupported = new ArrayList<>();
+				boolean ik = false;
 				for (OutlinerElement e : els) {
 					if(e == null || e instanceof Cube)continue;
+					if(com.tom.cpm.blockbench.tools.anim.IkTools.isIkNode(e)) {// CPM+ (beta44): the IK is baked into the animations
+						ik = true;
+						continue;
+					}
 					JsPropertyMap<Object> m = Js.asPropertyMap(e);
 					Object nm = m.get("name");
 					Object tp = m.get("type");
 					unsupported.add((nm != null ? String.valueOf(nm) : "?") + " (" + (tp != null ? String.valueOf(tp) : "unknown") + ")");
 				}
+				// CPM+ (beta44): the IK is written as plain frames; the controls go along in the plugin's own entry of the
+				// .cpmproject (W3AnimtoolsInstall) and come back when it is opened here: nothing to warn about
 				if(!unsupported.isEmpty())
 					warnings.add(new WarnEntry("CPM+: CPM only supports cubes. These elements (meshes, locators, null objects, ...) are skipped: " + list(unsupported)).setKey("unsupportedElements"));
 			}
@@ -1019,7 +1029,14 @@ public class BlockbenchExport {
 		e.@com.tom.cpm.shared.editor.Editor::redoQueue.@java.util.Stack::clear()();
 	}-*/;
 
+	/** CPM+ (beta44) */
+	private static native Group groupByUuid(String uuid) /*-{
+		var n = $wnd.OutlinerNode.uuids[uuid];
+		return n instanceof $wnd.Group ? n : null;
+	}-*/;
+
 	private void convertAnimation(Animation anim) {
+		curIk = null;
 		if(Js.typeof(anim.type) != "string") {
 			warnings.add(new WarnEntry(I18n.formatBr("bb-label.warn.unknownAnimation", esc(anim.name)), () -> new Promise<>((res, rej) -> {
 				AnimationWizard.open(anim, res::onInvoke);
@@ -1040,6 +1057,23 @@ public class BlockbenchExport {
 				anims.add(ba);
 			}
 		});
+
+		// CPM+ (beta44): IK controls with position keys in this animation: Blockbench's own IK bake, written as the
+		// rotation of every bone of the chain (also those without keys); the project does not change
+		curIk = com.tom.cpm.blockbench.tools.anim.IkTools.sample(anim, Math.max(20, Math.min(60, anim.snapping > 0 ? anim.snapping : 20)));
+		if(curIk != null) {
+			JsArray<String> ikb = com.tom.cpm.blockbench.tools.anim.IkTools.bones(curIk);
+			for (int i = 0; i < ikb.length; i++) {
+				String u = ikb.getAt(i);
+				if(!uuidLookup.containsKey(u))continue;
+				boolean have = false;
+				for (BoneAnimator b : anims)if(u.equals(b.uuid))have = true;
+				if(have)continue;
+				Group g = groupByUuid(u);
+				BoneAnimator ba = g != null ? anim.getBoneAnimator(g) : null;
+				if(ba != null)anims.add(ba);
+			}
+		}
 
 		Pair<AnimationType, VanillaPose> typeA = Animation.parseType(anim.type);
 		Pair<AnimationType, VanillaPose> type = typeA;
@@ -1361,7 +1395,12 @@ public class BlockbenchExport {
 			ModelElement me = uuidLookup.get(a.uuid);
 			int o = i * SIG_STRIDE;
 			putVec(r, o, a.isMuted("position") ? null : Animation.interpolate(a.position, t));
-			putVec(r, o + 3, a.isMuted("rotation") ? null : Animation.interpolate(a.rotation, t));
+			double[] ik = com.tom.cpm.blockbench.tools.anim.IkTools.at(curIk, a.uuid, t);// CPM+ (beta44): same rotation as generateFrame
+			if(ik != null) {
+				r[o + 3] = ik[0];
+				r[o + 4] = ik[1];
+				r[o + 5] = ik[2];
+			} else putVec(r, o + 3, a.isMuted("rotation") ? null : Animation.interpolate(a.rotation, t));
 			putVec(r, o + 6, a.isMuted("scale") ? null : Animation.interpolate(a.scale, t));
 			putVec(r, o + 9, a.isMuted(CPMCodec.COLOR) ? null : Animation.interpolate(a.color, t));
 			boolean root = me == null || me.type == ElementType.ROOT_PART;
@@ -1476,6 +1515,13 @@ public class BlockbenchExport {
 				}
 			}
 		}
+		if(curIk != null) {
+			// CPM+ (beta44): the IK is not linear between the control's keys: sampled at the animation's fps
+			molang = true;
+			JsArray<Double> kt = Js.uncheckedCast(curIk.get("times"));
+			for (int i = 0; i < kt.length; i++)times.add((float) Js.asDouble(kt.getAt(i)));
+			if(len > 0)times.add(len);
+		}
 		float maxT = 0;
 		for (Float t : times)maxT = Math.max(maxT, t);
 		if(maxT > len + 1e-4f)len = maxT;
@@ -1556,7 +1602,9 @@ public class BlockbenchExport {
 			}
 
 			// 4. fallback: resample
-			if(molang)addOnce(animsBakedMolang, anim.name);
+			if(curIk != null) {
+				// CPM+ (beta44): IK is always sampled (no Molang / resample notice)
+			} else if(molang)addOnce(animsBakedMolang, anim.name);
 			else addOnce(animsResampled, anim.name);
 			int m = Math.max(1, Math.round(len * fps));
 			emitGrid(anim, anims, ea, len, m, "linear", null, runtimeLoop, dynamic, hasVis, fps, error);
@@ -1726,6 +1774,7 @@ public class BlockbenchExport {
 				// CPM+ : muted channels are not exported
 				JsVec3 pos = a.isMuted("position") ? null : Animation.interpolate(a.position, ftime);
 				JsVec3 rot = a.isMuted("rotation") ? null : Animation.interpolate(a.rotation, ftime);
+				double[] ikRot = com.tom.cpm.blockbench.tools.anim.IkTools.at(curIk, a.uuid, ftime);// CPM+ (beta44)
 				JsVec3 scl = a.isMuted("scale") ? null : Animation.interpolate(a.scale, ftime);
 				// CPM+ : colour for recolor AND untextured (colour) cubes, or the cubes of a multi-cube group
 				List<ModelElement> colTargets = new ArrayList<>();
@@ -1751,8 +1800,8 @@ public class BlockbenchExport {
 					if(!ea.add)v = v.add(addPos);
 					dt.setPos(v);
 				}
-				if(rot != null) {
-					Vec3f v = rot.toVecF();
+				if(rot != null || ikRot != null) {
+					Vec3f v = ikRot != null ? new Vec3f((float) ikRot[0], (float) ikRot[1], (float) ikRot[2]) : rot.toVecF();
 					v.x *= -1;
 					v.y *= -1;
 					if(!ea.add)v = v.add(addRot);

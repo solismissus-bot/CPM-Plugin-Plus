@@ -33,6 +33,11 @@ public final class ArtCore {
 			{"model_library", "assets/cpmplus_model/js/model_library.js"},
 			{"model_merge", "assets/cpmplus_model/js/model_merge.js"},
 			{"model_slice", "assets/cpmplus_model/js/model_slice.js"},
+			// beta44: the CPM+ IK window (every IK function, ver no jogo) + the IK functions on a control that exists
+			{"rig_plus", "assets/cpmplus_model/js/rig_plus.js"},
+			{"rig_moves", "assets/cpmplus_model/js/rig_moves.js"},
+			{"anim_kit", "assets/cpmplus_model/js/anim_kit.js"},
+			{"anim_pro", "assets/cpmplus_model/js/anim_pro.js"},
 			{"model_check", "assets/cpmplus_model/js/model_check.js"},
 			{"model_layer2", "assets/cpmplus_model/js/model_layer2.js"},
 			{"model_bases", "assets/cpmplus_model/js/model_bases.js"},
@@ -132,6 +137,25 @@ public final class ArtCore {
 	public static void showToolsAgain() {
 		showAgain(core());
 	}
+
+	/** beta44: a function of the CPM+ IK module ("toggle" = its window, "followAction", "mirrorAction", "unrigAction"...) */
+	public static void rig(String fn) {
+		rig(core(), fn);
+	}
+
+	private static native void rig(Object core, String fn) /*-{
+		core.modules.rig_plus[fn]();
+	}-*/;
+
+	/** beta44: a function of the CPM+ IK module that takes and gives text ("rigData", "restore"); null = nothing */
+	public static String rigCall(String fn, String arg) {
+		return rigCall(core(), fn, arg);
+	}
+
+	private static native String rigCall(Object core, String fn, String arg) /*-{
+		var m = core.modules.rig_plus, r = m && m[fn] ? m[fn](arg) : null;
+		return typeof r === 'string' ? r : r == null ? null : JSON.stringify(r);
+	}-*/;
 
 	public static void pixelGradient() {
 		pixelGradient(core());

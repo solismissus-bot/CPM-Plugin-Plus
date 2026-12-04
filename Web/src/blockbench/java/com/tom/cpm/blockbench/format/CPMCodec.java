@@ -101,7 +101,6 @@ public class CPMCodec {
 		cm.setMethod("openembed", EmbeddedEditorHandler::open);
 		cm.setMethod("open", ProjectConvert::open);
 		cm.setMethod("openmodel", ProjectConvert::openModel);// CPM+
-		cm.setMethod("editmodel", ProjectConvert::editModel);// CPM+ (beta40.2)
 		cm.data.set("platform", WebMC.platform);
 		ctr.format_page.component = cm;
 
@@ -218,9 +217,19 @@ public class CPMCodec {
 
 		PluginStart.addEventListener("update_selection", dt -> {
 			if(Global.getFormat() == CPMCodec.format) {
-				if(Outliner.selected.length == 1 && Outliner.selected[0] instanceof Cube) {
-					BBActions.glowButton.value = ((Cube)Outliner.selected[0]).glow;
-					BBActions.recolorButton.value = ((Cube)Outliner.selected[0]).getRecolor() != -1;
+				// CPM+ (beta44): ticked = every selected cube has it (a click on a mixed selection turns it on in all)
+				List<Cube> cubes = BBActions.selectedCubes();
+				if(!cubes.isEmpty()) {
+					boolean glow = true, recolor = true, anyTex = false;
+					for (Cube c : cubes) {
+						glow &= c.glow;
+						if(!c.isColorCube()) {
+							anyTex = true;
+							recolor &= c.getRecolor() != -1;
+						}
+					}
+					BBActions.glowButton.value = glow;
+					BBActions.recolorButton.value = anyTex && recolor;
 					BBActions.glowButton.updateEnabledState();
 					BBActions.recolorButton.updateEnabledState();
 				}

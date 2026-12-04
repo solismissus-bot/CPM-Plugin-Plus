@@ -10,6 +10,7 @@ import com.tom.cpm.blockbench.tools.anim.AnimToolSupport;
 import com.tom.cpm.blockbench.tools.anim.BatchKeys;
 import com.tom.cpm.blockbench.tools.anim.CorrectionLayer;
 import com.tom.cpm.blockbench.tools.anim.Exaggerate;
+import com.tom.cpm.blockbench.tools.anim.IkTools;
 import com.tom.cpm.blockbench.tools.anim.Physics;
 import com.tom.cpm.blockbench.tools.anim.PoseClipboard;
 import com.tom.cpm.blockbench.tools.anim.PoseColumn;
@@ -77,6 +78,33 @@ public final class W3AnimtoolsInstall {
 		PlusMenus.add(PlusMenus.SUB_ANIM, ph);
 		PlusMenus.addToContext(protoMenu("BoneAnimator"), ph, "");
 		PlusMenus.addToContext(protoMenu("Group"), ph, "");
+		// CPM+ (beta44) IK: pull a chain by its tip (Blockbench's own IK, set up in one click, baked by the export)
+		Action ik = PlusMenus.action("cpmplus_ik_create", "cpmplus.ik.menu.create", "precision_manufacturing", Cond.CPM_ONLY, () -> !AnimToolSupport.selectedGroups().isEmpty(), IkTools::createAction);
+		Action ikf = PlusMenus.action("cpmplus_ik_feet", "cpmplus.ik.menu.feet", "do_not_step", Cond.CPM_ONLY, IkTools::feetAction);
+		Action ikb = PlusMenus.action("cpmplus_ik_bake", "cpmplus.ik.menu.bake", "save_as", Cond.CPM_ONLY, inAnim, IkTools::bakeAction);
+		Action ikfk = PlusMenus.action("cpmplus_ik_fk", "cpmplus.ik.menu.fk", "swap_horiz", Cond.CPM_ONLY, inAnim, IkTools::fkToIkAction);
+		// CPM+ (beta44): the plugin's own window for the IK, the whole body in one click, and the functions on a
+		// control that exists (rig_plus.js: follow a piece, mirror, fix reach, remove keeping the motion)
+		Action rigw = PlusMenus.action("cpmplus_rig_window", "cpmplus.rig.menu", "accessibility_new", Cond.CPM_ONLY, () -> com.tom.cpm.blockbench.tools.art.ArtCore.rig("toggle"));
+		Action ikbody = PlusMenus.action("cpmplus_ik_body", "cpmplus.ik.menu.body", "accessibility_new", Cond.CPM_ONLY, IkTools::bodyAction);
+		Action ikfo = PlusMenus.action("cpmplus_ik_follow", "cpmplus.ik.menu.follow", "link", Cond.CPM_ONLY, inAnim, () -> com.tom.cpm.blockbench.tools.art.ArtCore.rig("followAction"));
+		Action ikmi = PlusMenus.action("cpmplus_ik_mirror", "cpmplus.ik.menu.mirror", "flip", Cond.CPM_ONLY, inAnim, () -> com.tom.cpm.blockbench.tools.art.ArtCore.rig("mirrorAction"));
+		Action ikmh = PlusMenus.action("cpmplus_ik_mirror_half", "cpmplus.ik.menu.mirrorHalf", "directions_walk", Cond.CPM_ONLY, inAnim, () -> com.tom.cpm.blockbench.tools.art.ArtCore.rig("mirrorHalfAction"));
+		Action ikrm = PlusMenus.action("cpmplus_ik_remove", "cpmplus.ik.menu.remove", "link_off", Cond.CPM_ONLY, IkTools::hasControls, () -> com.tom.cpm.blockbench.tools.art.ArtCore.rig("unrigAction"));
+		Action ikre = PlusMenus.action("cpmplus_ik_reach", "cpmplus.ik.menu.reach", "straighten", Cond.CPM_ONLY, inAnim, () -> com.tom.cpm.blockbench.tools.art.ArtCore.rig("fitReachAction"));
+		for (Action a : new Action[] {rigw, ikbody, ik, ikf, ikfk, ikfo, ikmi, ikmh, ikre, ikb, ikrm})PlusMenus.add(PlusMenus.SUB_ANIM, a);
+		// the same window on its Peças tab: ready motions and mechanisms for any piece (anim_kit.js)
+		Action rigk = PlusMenus.action("cpmplus_rig_kit", "cpmplus.kit.menu", "category", Cond.CPM_ONLY, () -> com.tom.cpm.blockbench.tools.art.ArtCore.rig("openKit"));
+		PlusMenus.add(PlusMenus.SUB_ANIM, rigk);
+		for (Action a : new Action[] {rigw, rigk}) {
+			PlusMenus.add(PlusMenus.SUB_MODEL, a);
+			PlusMenus.addToMenuBar(a, "animation");
+		}
+		PlusMenus.addToContext(protoMenu("Group"), ik, "");
+		// CPM+ (beta44): the IK rig travels inside the .cpmproject (IkRigEntry) and comes back when it is opened;
+		// rig_plus.js checks it still matches the animations the file holds
+		ExportHooks.register(ctx -> com.tom.cpm.blockbench.convert.IkRigEntry.remember(ctx.editor, ctx.export));
+		com.tom.cpm.blockbench.convert.ImportHooks.afterImport(com.tom.cpm.blockbench.convert.IkRigEntry::read);
 		// relative adjust (same change on every key, many animations) + correction layer (create / strength / merge)
 		Action ra = PlusMenus.action("cpmplus_w3animtools_reladj", "cpmplus.w3animtools.reladj.menu", "open_with", Cond.CPM_ONLY, inAnim, RelativeAdjust::openDialog);
 		Action ce = PlusMenus.action("cpmplus_w3animtools_corr_edit", "cpmplus.w3animtools.corr.menu.edit", "layers", Cond.CPM_ONLY, inAnim, CorrectionLayer::editAction);
@@ -153,6 +181,13 @@ public final class W3AnimtoolsInstall {
 		});
 
 		if (PlusTestHooks.active()) {
+			// QA: the .cpmproject the export writes, as bytes (rig round trip: Codecs.cpmproject.load(buffer, {name}))
+			PlusTestHooks.register("rig.cpmproject", o -> com.tom.cpm.blockbench.convert.ProjectConvert.compile(null).then(blob -> blob.arrayBuffer()).then(ab -> {
+				jsinterop.base.JsPropertyMap<Object> r = jsinterop.base.JsPropertyMap.of();
+				r.set("buffer", ab);
+				r.set("size", (double) ab.byteLength);
+				return Promise.resolve(r);
+			}));
 			PlusTestHooks.register("w3animtools.f14reverse", QuickAnim::hookReverse);
 			PlusTestHooks.register("w3animtools.f14interp", QuickAnim::hookInterp);
 			PlusTestHooks.register("w3animtools.f14items", QuickAnim::hookItems);

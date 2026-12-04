@@ -11,6 +11,8 @@ import jsinterop.base.Js;
 import jsinterop.base.JsPropertyMap;
 
 public class MaterialGroup {
+	/** CPM+ (beta44): one per load of the plugin (see ThreeMaterial.getMaterialGroup) */
+	public static final Object LOAD = new Object();
 	private ThreeMaterial baseMaterial;
 	private MeshBasicMaterial glowMat;
 	private MeshBasicMaterial colorMat;
@@ -48,7 +50,7 @@ public class MaterialGroup {
 			mbmi.depthWrite = false;
 			if (!colorOnly) mbmi.map = mapOf(baseMaterial);
 			MeshBasicMaterial m = new MeshBasicMaterial(mbmi);
-			m.materialGroup = this;
+			m.setMaterialGroup(this);
 			if (applyColor) {
 				m.color = color;
 			}
@@ -74,7 +76,7 @@ public class MaterialGroup {
 		mg.color = color;
 		mg.colorMat = m;
 		mg.colorOnly = colorOnly;
-		m.materialGroup = mg;
+		m.setMaterialGroup(mg);
 		return m;
 	}
 

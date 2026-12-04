@@ -151,6 +151,7 @@ public class ProjectConvert {
 			// CPM+ (W0C): safety net, never expected: ids that are the same number in game get new unique ids
 			IdUtil.repairCollisions(editor);
 			ProjectIO.saveProject(editor, editor.project);
+			IkRigEntry.write(editor);// CPM+ (beta44): the IK rig, by the ids the elements just got
 			if(passthrough)writeRawFiles(editor);// CPM+
 			return editor.project.save();
 		} catch (Throwable e) {
@@ -283,21 +284,12 @@ public class ProjectConvert {
 
 	/** CPM+ : picks a .cpmmodel and opens it to look at (CpmModelView) */
 	public static void openModel() {
-		openModel(false);
-	}
-
-	/** CPM+ (beta40.2) CPM+ &gt; Editar .cpmmodel: opens the file and turns it into an editable project at once */
-	public static void editModel() {
-		openModel(true);
-	}
-
-	private static void openModel(boolean edit) {
 		ImportProperties pr = new ImportProperties();
 		pr.extensions = new String[] {"cpmmodel"};
 		pr.type = "Customizable Player Models Model";
 		pr.readtype = "binary";
 		pr.resource_id = "cpmproject_files";
-		Blockbench.import_(pr, files -> parseNamed(files[0].binaryContent, projectName(files[0].name), true, edit));
+		Blockbench.import_(pr, files -> parseNamed(files[0].binaryContent, projectName(files[0].name), true));
 	}
 
 	private static boolean isModelFile(BBFile file) {
@@ -356,16 +348,11 @@ public class ProjectConvert {
 	}-*/;
 
 	private static void parseNamed(ArrayBuffer ab, String csname, boolean model) {
-		parseNamed(ab, csname, model, false);
-	}
-
-	private static void parseNamed(ArrayBuffer ab, String csname, boolean model, boolean edit) {
 		(model ? CpmModelView.open(ab) : parse(ab)).then(__ -> {
 			Project.name = model ? I18n.format("cpmplus.w1io.viewer.title", csname) : csname;
 			Project.geometry_name = csname;
 			// CPM+ : a project opened from a .cpmmodel never saves over it (Ctrl+S would write the project into the game file)
 			if(model)CpmModelView.forgetFilePaths();
-			if(edit)CpmModelView.makeEditable();
 			return null;
 		}).catch_(e -> {
 			PopupDialogs.displayError(I18n.get("bb-label.error.import"), e);

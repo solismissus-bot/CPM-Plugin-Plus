@@ -36,7 +36,9 @@ public final class UndoRefresh {
 	private static void onEvent(Object event) {
 		try {
 			if (!CPMCodec.isCPM())return;
-			DataCache.invalidateAll();
+			// beta44: groups / cubes only. The project data checks its own source string (Project.getData) and a 16 MB
+			// cpm_data parsed again after every Ctrl+Z cost the next edit 0.35 s on a big model
+			DataCache.invalidateNodes();
 			if (touchesModel(event))structural = true;
 			if (pending)return;
 			pending = true;
