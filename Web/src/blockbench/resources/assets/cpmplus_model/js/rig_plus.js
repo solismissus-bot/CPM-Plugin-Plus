@@ -1204,8 +1204,14 @@
     '#' + WIN + ' .cr_sec.big:hover{border-color:var(--color-accent)}',
     '#' + WIN + ' .cr_sec.big:not(.shut){background:var(--color-accent);color:var(--color-accent_text,#fff)}',
     '#' + WIN + ' .cr_sec.big+.cr_box{padding:4px 0 6px 8px;margin-left:5px;border-left:2px solid var(--color-accent)}',
-    '#' + WIN + ' .cr_ctx{display:flex;align-items:center;gap:6px;margin:7px 10px 0;padding:5px 8px;border-radius:6px;background:var(--color-back);border:1px solid var(--color-border)}',
-    '#' + WIN + ' .cr_ctx>i{font-size:18px;opacity:.8}', '#' + WIN + ' .cr_ctx>span{flex:1;line-height:1.25}', '#' + WIN + ' .cr_ctx>span.lbl{flex:0 0 auto;opacity:.75}',
+    '#' + WIN + ' .cr_ctx{display:flex;flex-direction:column;gap:5px;margin:7px 10px 0;padding:6px 8px;border-radius:6px;background:var(--color-back);border:1px solid var(--color-border)}',
+    '#' + WIN + ' .cr_ctxrow{display:flex;align-items:center;flex-wrap:wrap;gap:6px}', '#' + WIN + ' .cr_ctxrow>span{flex:1;line-height:1.25}', '#' + WIN + ' .cr_ctxrow>span.lbl{flex:0 0 auto;opacity:.75}',
+    '#' + WIN + ' .cr_ctxrow .cr_chip{margin:0}',
+    '#' + WIN + ' .cr_steps{display:flex;gap:4px;flex-wrap:wrap;font-size:11px}',
+    '#' + WIN + ' .cr_steps span{padding:2px 7px;border-radius:10px;background:var(--color-ui);opacity:.6;white-space:nowrap}',
+    '#' + WIN + ' .cr_steps span.ok{opacity:.9;color:#7be08f}', '#' + WIN + ' .cr_steps span.now{opacity:1;background:#ffb347;color:#222;font-weight:700}',
+    '#' + WIN + ' .cr_say{line-height:1.3}', '#' + WIN + ' .cr_say.small{font-size:12px;opacity:.85}',
+    '#' + WIN + ' .cr_help{margin-right:2px}', '#' + WIN + ' .cr_help:hover{color:var(--color-accent)!important}',
     '#' + WIN + ' .cr_ctx select{flex:1;min-width:0;background:var(--color-ui);color:var(--color-text);border:1px solid var(--color-border);border-radius:5px;padding:3px 4px;font-size:12px}',
     '#' + WIN + ' .cr_ctx.warn{border-color:#ffb347;box-shadow:inset 3px 0 0 #ffb347}',
     '#' + WIN + ' .cr_ctx.hot{animation:cpmplus_cr_pulse .5s ease-in-out 4}',
@@ -1312,13 +1318,14 @@
   function makeTab(body) {
     var all = controls(), cur = current(), sel = M.selGroups(), g0 = sel[0], box;
     body.appendChild(h('p', 'cr_hint', T('make.hint')));
-    box = sec(body, 'player', T('sec.player'));
-    rows(box, ['cpmplus_ik_body', 'cpmplus_ik_create', 'cpmplus_ik_feet', 'cpmplus_ik_fk']);
+    // making his own first (the ready-made player rig is a shortcut, under it)
     box = sec(body, 'any', T('sec.any'));
     rows(box, [
-      { icon: 'auto_fix_high', name: sel.length ? T('auto.in', sel.length > 1 ? T('auto.n', sel.length) : g0.name) : T('auto'), desc: T('auto.desc'), ready: true, run: function () { api.autoRig({}); } },
-      linkRow(sel)
+      linkRow(sel),
+      { icon: 'auto_fix_high', name: sel.length ? T('auto.in', sel.length > 1 ? T('auto.n', sel.length) : g0.name) : T('auto'), desc: T('auto.desc'), ready: true, run: function () { api.autoRig({}); } }
     ]);
+    box = sec(body, 'player', T('sec.player'));
+    rows(box, ['cpmplus_ik_body', 'cpmplus_ik_create', 'cpmplus_ik_feet', 'cpmplus_ik_fk']);
     box = sec(body, 'anykind', T('sec.anykind'), true);
     rows(box, [
       { icon: 'account_tree', name: T('limb'), desc: T('limb.desc'), ready: !!g0 && g0.parent !== 'root', why: T('limb.err.pick'), run: function () { api.customLimb({}); } },
@@ -1440,33 +1447,71 @@
   function newAnim() { G.BarItems.cpmplus_w3animtools_recipe.trigger(); }
   /** every animation kind CPM has (holding an item, armour, value bar...): CPM's own wizard */
   function allKinds() { G.BarItems.cpmplus_animation_wizard.trigger(); }
-  /** the bar under the search: which animation gets the keys (pick / create one here), or the way to Animate mode */
+  /** step 1 skipped: the user animates the folders by hand (FK), no IK controls */
+  var NOIK = 'cpmplus.rig.noik', DOC = 'https://github.com/solismissus-bot/CPM-Plugin-Plus/blob/main/docs/IK_E_ANIMACAO.md';
+  function noIk() { try { return localStorage.getItem(NOIK) === '1'; } catch (e) { return false; } }
+  function setNoIk(on) { try { localStorage.setItem(NOIK, on ? '1' : '0'); } catch (e) { } later(); }
+  /** an animation with no key at all yet: the moment a newcomer needs to be told what to do */
+  function emptyAnim(a) { return !!a && Object.keys(a.animators || {}).every(function (k) { var x = a.animators[k]; return !x || !x.keyframes || !x.keyframes.length; }); }
+  function animSelect(bar, hot) {
+    var all = (G.Animation.all || []).slice(), cur = G.Animation.selected, row = h('div', 'cr_ctxrow');
+    if (!all.length) row.appendChild(h('span', '', T('ctx.none')));
+    else {
+      var s = h('select');
+      if (!cur) s.appendChild(new Option(T('ctx.pick'), ''));
+      all.forEach(function (a) { var o = new Option(a.name, a.uuid); if (a === cur) o.selected = true; s.appendChild(o); });
+      s.appendChild(new Option(T('ctx.opt.new'), '+new')); s.appendChild(new Option(T('ctx.opt.all'), '+all'));
+      s.title = T('ctx.tip'); s.onkeydown = function (e) { e.stopPropagation(); };
+      s.onchange = guard('animation', function () {
+        var v = s.value, a = all.filter(function (x) { return x.uuid === v; })[0];
+        s.blur();
+        if (a) a.select(); else if (v === '+new') newAnim(); else if (v === '+all') allKinds();
+      });
+      row.appendChild(h('span', 'lbl', T('ctx.anim'))); row.appendChild(s);
+    }
+    row.appendChild(chip(T(all.length ? 'ctx.new' : 'ctx.create'), false, newAnim, T('ctx.new.tip')));
+    bar.appendChild(row);
+  }
+  /** the guide at the top of the window: the next step and the button that does it (state is read live, nothing to dismiss) */
   function ctxBar(bar) {
     var hot = Date.now() - flash < 2500;
     bar.textContent = ''; bar.className = 'cr_ctx'; bar.style.display = '';
-    if (!G.Project || !M.isCpm() || (!G.Modes.animate && tab === 'make' && !hot)) { bar.style.display = 'none'; return; }
-    bar.appendChild(icon('movie'));
-    if (!G.Modes.animate) {
+    if (!G.Project || !M.isCpm()) { bar.style.display = 'none'; return; }
+    var cs = controls(), done = [cs.length > 0 || noIk(), !!G.Modes.animate, !!(G.Modes.animate && G.Animation.selected)], n = done.indexOf(false);
+    if (hot && n >= 0) n = !done[1] ? 1 : !done[2] ? 2 : n;   // a function asked for the mode / the animation: show that step
+    if (n >= 0) {
       bar.className += ' warn';
-      bar.appendChild(h('span', '', T('ctx.mode', G.Mode && G.Mode.selected ? G.Mode.selected.name : '')));
-      bar.appendChild(chip(T('ctx.go'), false, function () { G.Modes.options.animate.select(); }, T('ctx.go.tip')));
+      var ps = h('div', 'cr_steps');
+      ['rig', 'mode', 'anim', 'go'].forEach(function (k, i) {
+        var p = h('span', i < 3 && done[i] ? 'ok' : i === n ? 'now' : '', (i < 3 && done[i] ? '\u2713 ' : (i + 1) + '. ') + T('step.' + k));
+        p.title = T('step.' + k + '.tip'); ps.appendChild(p);
+      });
+      bar.appendChild(ps);
+    }
+    var row = h('div', 'cr_ctxrow');
+    if (n === 0) {
+      // making his own comes first: the button names the folder he picked; the ready-made rigs are shortcuts beside it
+      var own = linkRow(M.selGroups());
+      bar.appendChild(h('div', 'cr_say', T('step.rig.say')));
+      row.appendChild(chip(own.name, false, own.run, own.desc, own.ready ? '' : own.why));
+      bar.appendChild(row); row = h('div', 'cr_ctxrow'); row.appendChild(h('span', 'lbl', T('step.rig.or')));
+      row.appendChild(chip(T('step.rig.body'), false, function () { G.BarItems.cpmplus_ik_body.trigger(); }, T('step.rig.body.tip')));
+      row.appendChild(chip(T('step.rig.auto'), false, function () { api.autoRig({}); }, T('step.rig.auto.tip')));
+      row.appendChild(chip(T('step.rig.fk'), false, function () { setNoIk(true); }, T('step.rig.fk.tip')));
+      bar.appendChild(row);
+    } else if (n === 1) {
+      bar.appendChild(h('div', 'cr_say', T('ctx.mode', G.Mode && G.Mode.selected ? G.Mode.selected.name : '')));
+      row.appendChild(chip(T('ctx.go'), false, function () { G.Modes.options.animate.select(); }, T('ctx.go.tip')));
+      bar.appendChild(row);
     } else {
-      var all = (G.Animation.all || []).slice(), cur = G.Animation.selected;
-      if (!all.length) { bar.className += ' warn'; bar.appendChild(h('span', '', T('ctx.none'))); }
-      else {
-        var s = h('select');
-        if (!cur) { if (tab !== 'make' || hot) bar.className += ' warn'; s.appendChild(new Option(T('ctx.pick'), '')); }
-        all.forEach(function (a) { var o = new Option(a.name, a.uuid); if (a === cur) o.selected = true; s.appendChild(o); });
-        s.appendChild(new Option(T('ctx.opt.new'), '+new')); s.appendChild(new Option(T('ctx.opt.all'), '+all'));
-        s.title = T('ctx.tip'); s.onkeydown = function (e) { e.stopPropagation(); };
-        s.onchange = guard('animation', function () {
-          var v = s.value, a = all.filter(function (x) { return x.uuid === v; })[0];
-          s.blur();
-          if (a) a.select(); else if (v === '+new') newAnim(); else if (v === '+all') allKinds();
-        });
-        bar.appendChild(h('span', 'lbl', T('ctx.anim'))); bar.appendChild(s);
+      if (n === 2) bar.appendChild(h('div', 'cr_say', T('step.anim.say')));
+      animSelect(bar, hot);
+      if (n < 0 && emptyAnim(G.Animation.selected)) {
+        var say = h('div', 'cr_say small', T(cs.length ? 'step.go.ik' : 'step.go.fk'));
+        bar.appendChild(say);
+        if (cs.length && !handlesOn) { var r2 = h('div', 'cr_ctxrow'); r2.appendChild(chip(T('handles'), false, function () { api.handles(true); }, T('handles.tip'))); bar.appendChild(r2); }
+        if (!cs.length) { var r3 = h('div', 'cr_ctxrow'); r3.appendChild(chip(T('step.fk.undo'), false, function () { setNoIk(false); }, T('step.fk.undo.tip'))); bar.appendChild(r3); }
       }
-      bar.appendChild(chip(T(all.length ? 'ctx.new' : 'ctx.create'), false, newAnim, T('ctx.new.tip')));
     }
     if (hot) bar.className += ' hot';
   }
@@ -1527,7 +1572,9 @@
     style();
     el = h('div'); el.id = WIN;
     var head = h('div', 'cr_head'), x = h('i', 'material-icons cr_x', 'close'), tabs = h('div', 'cr_tabs'), fbox = h('div', 'cr_find'), fin = h('input');
-    head.appendChild(icon('precision_manufacturing')); head.appendChild(h('b', '', T('title'))); head.appendChild(x);
+    var help = h('i', 'material-icons cr_x cr_help', 'help_outline'); help.title = T('help.tip');
+    help.onclick = function () { try { G.Blockbench.openLink(DOC); } catch (e) { quick(DOC); } };
+    head.appendChild(icon('precision_manufacturing')); head.appendChild(h('b', '', T('title'))); head.appendChild(help); head.appendChild(x);
     TABS.forEach(function (tb) {
       var d = h('div', '', T('tab.' + tb)); d.setAttribute('data-tab', tb); d.title = T('tab.' + tb + '.tip');
       d.onclick = function () { tab = tb; status = ''; find = ''; fin.value = ''; el.querySelector('.cr_body').scrollTop = 0; draw(); };
@@ -1542,7 +1589,7 @@
     place(pos);
     x.onclick = function () { api.close(); };
     head.onmousedown = function (e) {
-      if (e.target === x) return;
+      if (e.target === x || e.target === help) return;
       var r = el.getBoundingClientRect(), dx = e.clientX - r.left, dy = e.clientY - r.top;
       var move = function (m) { place([m.clientX - dx, m.clientY - dy]); };
       var up = function () { document.removeEventListener('mousemove', move); document.removeEventListener('mouseup', up); var q = el.getBoundingClientRect(); try { localStorage.setItem(POS, JSON.stringify([q.left, q.top])); } catch (z) { } };
