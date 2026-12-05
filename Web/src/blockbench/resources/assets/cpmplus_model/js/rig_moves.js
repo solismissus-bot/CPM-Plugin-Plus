@@ -498,21 +498,26 @@
   // =================================================================== the window
   var found = null, adv = { by: 0.1, pct: 120, dur: 0.3 }, poseName = '', del = false, mirrored = false;
   api.bodyTab = function (body, ui, anim) {
-    var lb = limbs(), why = !anim ? U.animWhy() : !Object.keys(lb).length ? T('err.limbs') : '', box;
-    box = ui.sec(body, 'body', T('sec.body'));
-    ui.chips(box, BODIES.map(function (id) { return ui.chip(T('b.' + id), false, function () { api.body({ pose: id }); }, T('body.tip'), why); }));
-    box = ui.sec(body, 'cycle', T('sec.cycle'));
-    box.appendChild(ui.h('p', 'cr_hint', T('cycle.hint')));
-    ui.chips(box, CYCLE_IDS.map(function (id) { return ui.chip(T('c.' + id), false, function () { api.cycle({ id: id }); }, T('cycle.tip'), why); }));
+    var lb = limbs(), why = !anim ? U.animWhy() : '', box;
+    if (Object.keys(lb).length) {   // player-body poses and cycles: only on a model with arms / legs
+      box = ui.sec(body, 'body', T('sec.body'));
+      ui.chips(box, BODIES.map(function (id) { return ui.chip(T('b.' + id), false, function () { api.body({ pose: id }); }, T('body.tip'), why); }));
+      box = ui.sec(body, 'cycle', T('sec.cycle'));
+      box.appendChild(ui.h('p', 'cr_hint', T('cycle.hint')));
+      ui.chips(box, CYCLE_IDS.map(function (id) { return ui.chip(T('c.' + id), false, function () { api.cycle({ id: id }); }, T('cycle.tip'), why); }));
+    }
     // ---- any rig: the walk for any number of feet, the ready moves of a control
     var awhy = !anim ? U.animWhy() : '', set = function (k) { return function (v) { gn[k] = v; }; }, cur = U.current(), pc = pickedControls();
-    box = ui.sec(body, 'anyrig', T('sec.anyrig'));
-    box.appendChild(ui.h('p', 'cr_hint', T('gn.hint', pc.length ? T('gn.picked', pc.length) : T('gn.auto', feet().length))));
-    ui.chips(box, ['alt', 'pair', 'wave'].map(function (id) { return ui.chip(T('gn.' + id), gn.pattern === id, function () { gn.pattern = id; U.later(); }, T('gn.' + id + '.tip')); }));
-    box.appendChild(ui.line(T('gn.stride'), [ui.numIn(gn.stride, 0, 64, 0.5, set('stride'), T('f.size')), ui.numIn(gn.lift, 0, 32, 0.5, set('lift'), T('gn.lift')), ui.chip(T('gn.go'), false, function () { api.gaitN({}); }, T('gn.tip'), awhy || (pc.length || feet().length ? '' : T('gn.err.feet')))], T('gn.tip'), T('gn.note')));
+    box = ui.sec(body, 'sway', T('sec.sway'));
     box.appendChild(ui.h('p', 'cr_hint', T('sw.hint', pc.length > 1 ? T('gn.picked', pc.length) : cur ? U.label(cur) : '-')));
     ui.chips(box, SHAPE_IDS.map(function (id) { return ui.chip(T('sw.' + id), false, function () { api.sway({ shape: id }); }, T('sw.tip'), awhy || (pc.length || cur ? '' : T('err.control'))); }));
     box.appendChild(ui.line(T('sw.amp'), [ui.numIn(gn.amp, 0.1, 64, 0.5, set('amp'), T('f.size')), ui.numIn(gn.sdur, 0.1, 60, 0.1, set('sdur'), T('sw.dur'))], T('sw.amp.tip'), T('sw.note')));
+    if (feet().length || pc.length > 1) {   // the walk for creatures: only where there are feet
+      box = ui.sec(body, 'anyrig', T('sec.gait'));
+      box.appendChild(ui.h('p', 'cr_hint', T('gn.hint', pc.length ? T('gn.picked', pc.length) : T('gn.auto', feet().length))));
+      ui.chips(box, ['alt', 'pair', 'wave'].map(function (id) { return ui.chip(T('gn.' + id), gn.pattern === id, function () { gn.pattern = id; U.later(); }, T('gn.' + id + '.tip')); }));
+      box.appendChild(ui.line(T('gn.stride'), [ui.numIn(gn.stride, 0, 64, 0.5, set('stride'), T('f.size')), ui.numIn(gn.lift, 0, 32, 0.5, set('lift'), T('gn.lift')), ui.chip(T('gn.go'), false, function () { api.gaitN({}); }, T('gn.tip'), awhy)], T('gn.tip'), T('gn.note')));
+    }
   };
   api.advTab = function (body, ui, anim, cur) {
     var h = ui.h, cs = R.controls(), box, why = !anim ? U.animWhy() : !cs.length ? T('err.controls') : '';

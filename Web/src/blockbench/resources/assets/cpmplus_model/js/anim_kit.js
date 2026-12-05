@@ -445,7 +445,6 @@
   // =================================================================== the tab
   api.tab = function (body, ui, anim) {
     var h = ui.h, gs = pieces(), box, why = !anim ? U.animWhy() : !gs.length ? T('err.pick') : '';
-    body.appendChild(h('p', 'cr_hint', T('hint')));
     box = ui.sec(body, 'pick', T('sec.pick'));
     box.appendChild(h('p', 'cr_hint', gs.length ? T('picked', gs.length, gs.length > 1 ? gs.map(function (g, i) { return (i + 1) + '. ' + g.name; }).join('   ') : gs[0].name) : T('picked.none')));
     if (G.Modes.animate) {   // (in the other modes Blockbench's own Ctrl / Shift does it)

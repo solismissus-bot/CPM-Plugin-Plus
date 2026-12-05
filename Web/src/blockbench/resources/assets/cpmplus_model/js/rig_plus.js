@@ -896,7 +896,7 @@
     }, madeAspects(anim, made));
     api.handles(true);
     var what = ['limb', 'chain', 'aim'].map(function (k, i) { return n[i] ? T('link.k.' + k, n[i]) : ''; }).filter(Boolean).join(', ');
-    var r = finishMade(anim, made, T('link.done', what) + '\n' + T(G.Modes.animate && anim ? 'link.next' : 'link.next.edit'));
+    var r = finishMade(anim, made, T('link.done', what));
     r.limbs = n[0]; r.chains = n[1]; r.aims = n[2];
     return r;
   };
@@ -1179,7 +1179,11 @@
     '#' + WIN + ' .cr_row:hover{border-color:var(--color-accent)}',
     '#' + WIN + ' .cr_row.off{opacity:.45;cursor:not-allowed}', '#' + WIN + ' .cr_row.off:hover{border-color:transparent}',
     '#' + WIN + ' .cr_row i{font-size:22px;margin-top:1px}',
-    '#' + WIN + ' .cr_row b{display:block}', '#' + WIN + ' .cr_row span{display:block;opacity:.75;font-size:12px;line-height:1.3}',
+    '#' + WIN + ' .cr_row b{display:block}', '#' + WIN + ' .cr_row span{display:block;opacity:.75;font-size:12px;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
+    '#' + WIN + ' .cr_row>div{min-width:0;flex:1}',
+    '#' + WIN + ' .cr_hint.cut{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;cursor:pointer;white-space:normal}',
+    '#' + WIN + ' .cr_more{margin:10px;padding:8px;text-align:center;border-radius:6px;border:1px dashed var(--color-border);opacity:.8;cursor:pointer}', '#' + WIN + ' .cr_more:hover{opacity:1;border-color:var(--color-accent)}',
+    '#' + WIN + ' .cr_foot select{flex:1;min-width:0}',
     '#' + WIN + ' .cr_sec{margin:11px 0 4px;font-size:11.5px;font-weight:600;letter-spacing:.03em;opacity:.7;cursor:pointer;user-select:none;display:flex;align-items:center;gap:4px}',
     '#' + WIN + ' .cr_sec:before{content:"\\25BE";font-size:10px}', '#' + WIN + ' .cr_sec.shut:before{content:"\\25B8"}',
     '#' + WIN + ' .cr_sec:hover{opacity:1}',
@@ -1317,14 +1321,13 @@
   }
   function makeTab(body) {
     var all = controls(), cur = current(), sel = M.selGroups(), g0 = sel[0], box;
-    body.appendChild(h('p', 'cr_hint', T('make.hint')));
     // making his own first (the ready-made player rig is a shortcut, under it)
     box = sec(body, 'any', T('sec.any'));
     rows(box, [
       linkRow(sel),
       { icon: 'auto_fix_high', name: sel.length ? T('auto.in', sel.length > 1 ? T('auto.n', sel.length) : g0.name) : T('auto'), desc: T('auto.desc'), ready: true, run: function () { api.autoRig({}); } }
     ]);
-    box = sec(body, 'player', T('sec.player'));
+    box = sec(body, 'player', T('sec.player'), all.length > 0);
     rows(box, ['cpmplus_ik_body', 'cpmplus_ik_create', 'cpmplus_ik_feet', 'cpmplus_ik_fk']);
     box = sec(body, 'anykind', T('sec.anykind'), true);
     rows(box, [
@@ -1336,7 +1339,6 @@
     box = sec(body, 'controls', T('sec.controls'));
     if (!all.length) { box.appendChild(h('p', 'cr_hint', T('ctl.none'))); return; }
     controlChips(box, needAnim(), cur);
-    box.appendChild(h('p', 'cr_hint', T('saved.hint')));
     box = sec(body, 'out', T('sec.out'));
     rows(box, ['cpmplus_ik_bake',
       { icon: 'link_off', name: cur ? T('remove.one', label(cur)) : T('remove'), desc: T('remove.desc'), ready: !!cur, why: T('err.control'), run: function () { api.unrig({ control: cur }); } },
@@ -1350,7 +1352,7 @@
     var why = !anim ? animWhy() : !cur ? T('err.control') : '';
     if (cur) {
       // ---- reach, live
-      if (modeOf(cur) !== 'aim') { meter = h('div', 'cr_meter'); meter.appendChild(h('div')); meter.appendChild(h('span')); meter.title = T('reach.tip'); box.appendChild(meter); showReach(); }
+      if (modeOf(cur) === 'limb') { meter = h('div', 'cr_meter'); meter.appendChild(h('div')); meter.appendChild(h('span')); meter.title = T('reach.tip'); box.appendChild(meter); showReach(); }
       var li = limbOf(cur);
       chips(box, [twinOf(cur) ? chip(T('both'), both, function () { both = !both; }, T('both.tip')) : null,
         trailItem() ? chip(T('trail'), !!trailItem().value, function () { try { cur.select(); } catch (e) { } trailItem().trigger(); }, T('trail.tip')) : null]);
@@ -1369,8 +1371,8 @@
     var mwhy = why || (!twin ? T('mirror.err.twin', label(cur)) : !hasKeys(anim, cur) ? T('mirror.err.keys', label(cur)) : '');
     rows(box, [
       { icon: 'link', name: target ? T('follow.to', target.name) : T('follow'), desc: T('follow.desc'), ready: !why && !!target, why: why || T('follow.err.target'), run: function () { api.follow({ control: cur, target: target }); } },
-      { icon: 'flip', name: T('mirror'), desc: T('mirror.desc'), ready: !mwhy, why: mwhy, run: function () { api.mirror({ control: cur }); } },
-      { icon: 'directions_walk', name: T('mirrorHalf'), desc: T('mirrorHalf.desc'), ready: !mwhy, why: mwhy, run: function () { api.mirror({ control: cur, half: true }); } },
+      twin ? { icon: 'flip', name: T('mirror'), desc: T('mirror.desc'), ready: !mwhy, why: mwhy, run: function () { api.mirror({ control: cur }); } } : null,
+      twin ? { icon: 'directions_walk', name: T('mirrorHalf'), desc: T('mirrorHalf.desc'), ready: !mwhy, why: mwhy, run: function () { api.mirror({ control: cur, half: true }); } } : null,
       { icon: 'straighten', name: T('reach.fix'), desc: T('reach.fix.desc'), ready: !!anim, why: animWhy(), run: function () { api.fitReach({}); } }
     ]);
   }
@@ -1452,7 +1454,22 @@
   function noIk() { try { return localStorage.getItem(NOIK) === '1'; } catch (e) { return false; } }
   function setNoIk(on) { try { localStorage.setItem(NOIK, on ? '1' : '0'); } catch (e) { } later(); }
   /** an animation with no key at all yet: the moment a newcomer needs to be told what to do */
-  function emptyAnim(a) { return !!a && Object.keys(a.animators || {}).every(function (k) { var x = a.animators[k]; return !x || !x.keyframes || !x.keyframes.length; }); }
+  /** how many different times the busiest channel of the animation has keys at: 0 = empty, 1 = a still pose (nothing moves on Space) */
+  function keyTimes(a) {
+    var best = 0;
+    Object.keys(a && a.animators || {}).forEach(function (k) {
+      var by = {}; ((a.animators[k] || {}).keyframes || []).forEach(function (f) { (by[f.channel] = by[f.channel] || {})[f.time] = 1; });
+      Object.keys(by).forEach(function (c) { best = Math.max(best, Object.keys(by[c]).length); });
+    });
+    return best;
+  }
+  /** where the second key goes: 1 s (or the end of a shorter animation) after a key near the start, else the start */
+  function nextKeyTime(a) {
+    var t1 = Infinity;
+    Object.keys(a.animators || {}).forEach(function (k) { ((a.animators[k] || {}).keyframes || []).forEach(function (f) { t1 = Math.min(t1, f.time); }); });
+    return t1 < 0.5 ? Math.min(1, a.length > 0 ? a.length : 1) : 0;
+  }
+  var played = {}, showAll = false;
   function animSelect(bar, hot) {
     var all = (G.Animation.all || []).slice(), cur = G.Animation.selected, row = h('div', 'cr_ctxrow');
     if (!all.length) row.appendChild(h('span', '', T('ctx.none')));
@@ -1503,17 +1520,31 @@
       bar.appendChild(h('div', 'cr_say', T('ctx.mode', G.Mode && G.Mode.selected ? G.Mode.selected.name : '')));
       row.appendChild(chip(T('ctx.go'), false, function () { G.Modes.options.animate.select(); }, T('ctx.go.tip')));
       bar.appendChild(row);
+      var more = linkRow(M.selGroups()), r3 = h('div', 'cr_ctxrow');   // more parts (the other legs, the tail) without leaving the guide
+      r3.appendChild(h('span', 'lbl', T('step.more')));
+      r3.appendChild(chip(more.ready ? more.name : T('step.more.pick'), false, guard(more.name, more.run), more.desc, more.ready ? '' : more.why));
+      bar.appendChild(r3);
     } else {
       if (n === 2) bar.appendChild(h('div', 'cr_say', T('step.anim.say')));
       animSelect(bar, hot);
-      if (n < 0 && emptyAnim(G.Animation.selected)) {
-        var say = h('div', 'cr_say small', T(cs.length ? 'step.go.ik' : 'step.go.fk'));
-        bar.appendChild(say);
-        if (cs.length && !handlesOn) { var r2 = h('div', 'cr_ctxrow'); r2.appendChild(chip(T('handles'), false, function () { api.handles(true); }, T('handles.tip'))); bar.appendChild(r2); }
-        if (!cs.length) { var r3 = h('div', 'cr_ctxrow'); r3.appendChild(chip(T('step.fk.undo'), false, function () { setNoIk(false); }, T('step.fk.undo.tip'))); bar.appendChild(r3); }
+      var a = G.Animation.selected, kt = n < 0 && a ? keyTimes(a) : -1, r2 = h('div', 'cr_ctxrow');
+      if (kt === 0) {
+        bar.appendChild(h('div', 'cr_say small', T(cs.length ? 'step.go.ik' : 'step.go.fk')));
+        if (cs.length && !handlesOn) r2.appendChild(chip(T('handles'), false, function () { api.handles(true); }, T('handles.tip')));
+        if (!cs.length) r2.appendChild(chip(T('step.fk.undo'), false, function () { setNoIk(false); }, T('step.fk.undo.tip')));
+      } else if (kt === 1) {   // one key is a still pose: the moment a newcomer thinks the animation is broken
+        var t2 = nextKeyTime(a);
+        bar.className += ' warn';
+        bar.appendChild(h('div', 'cr_say', T('step.one')));
+        r2.appendChild(chip(T('step.one.go', num(t2)), false, function () { G.Timeline.setTime(t2); G.Animator.preview(); later(); }, T('step.one.tip')));
+      } else if (kt > 1 && !played[a.uuid]) {
+        bar.appendChild(h('div', 'cr_say small', T('step.play')));
+        r2.appendChild(chip(T('step.play.go'), false, function () { G.Timeline.start(); }, T('step.play.tip')));
       }
+      if (r2.firstChild) bar.appendChild(r2);
     }
     if (hot) bar.className += ' hot';
+    return n;
   }
   function tabBody(which, body) {
     if (which === 'anim') animTab(body);
@@ -1543,20 +1574,37 @@
     var body = el.querySelector('.cr_body'), foot = el.querySelector('.cr_foot'), top = body.scrollTop, keep = tab;
     body.textContent = ''; foot.textContent = ''; meter = null;
     var bar = el.querySelector('.cr_ctx'); if (!bar) { bar = h('div', 'cr_ctx'); el.insertBefore(bar, body); }
-    ctxBar(bar);
+    var step = ctxBar(bar);
     [].forEach.call(el.querySelectorAll('.cr_tabs div'), function (d) { d.className = d.getAttribute('data-tab') === tab && !find ? 'on' : ''; });
     if (!G.Project || !M.isCpm()) { body.appendChild(h('p', 'cr_hint', T('need.cpm'))); return; }
+    if (step >= 0 && !showAll && !find.trim()) {
+      var more = h('div', 'cr_more', T('focus.more')); more.title = T('focus.tip');
+      more.onclick = function () { showAll = true; draw(); };
+      body.appendChild(more); body.scrollTop = 0; seeLine(foot); return;
+    }
     try {
       if (find.trim()) { TABS.forEach(function (tb) { tab = tb; body.appendChild(h('div', 'cr_tabname', T('tab.' + tb))); tabBody(tb, body); }); tab = keep; applyFind(body); }
       else tabBody(tab, body);
     } catch (x) { tab = keep; L.warn('ik window', x); body.appendChild(h('p', 'cr_hint', String(x && x.message || x))); }
     if (status) body.appendChild(h('div', 'cr_out', status));
+    // long texts: one line under a button, two lines for a hint; the whole text on hover, a click on a hint opens it
+    [].forEach.call(body.querySelectorAll('.cr_row span'), function (e) { e.title = e.textContent; });
+    [].forEach.call(body.querySelectorAll('.cr_hint'), function (e) {
+      if (e.textContent.length < 140 || e.textContent.indexOf('\n') >= 0) return;
+      e.classList.add('cut'); e.title = e.textContent; e.onclick = function () { e.classList.toggle('cut'); };
+    });
     body.scrollTop = top;
-    var fb = h('b', '', T('see')); fb.title = T('see.tip'); foot.appendChild(fb);
-    var cs = h('div', 'cr_chips');
-    POSES.forEach(function (p) { cs.appendChild(chip(T('see.' + p), pv && pv.pose === p, function () { api.see(p); }, T('see.tip'))); });
-    if (pv) cs.appendChild(chip(T('see.stop'), false, function () { api.stopSeeing(); }));
-    foot.appendChild(cs);
+    seeLine(foot);
+  }
+  /** 'Ver no jogo': one line, a list of the game's poses */
+  function seeLine(foot) {
+    var row = h('div', 'cr_ctxrow'), lb = h('b', '', T('see')), s = h('select');
+    lb.title = T('see.tip'); s.title = T('see.tip');
+    s.appendChild(new Option(T('see.off'), ''));
+    POSES.forEach(function (p) { var o = new Option(T('see.' + p), p); if (pv && pv.pose === p) o.selected = true; s.appendChild(o); });
+    s.onkeydown = function (e) { e.stopPropagation(); };
+    s.onchange = function () { var v = s.value; s.blur(); if (v) api.see(v); else api.stopSeeing(); };
+    row.appendChild(lb); row.appendChild(s); foot.appendChild(row);
   }
   var timer = null;
   function later() { clearTimeout(timer); timer = setTimeout(draw, 60); }
@@ -1567,7 +1615,7 @@
   }
   function style() { if (!document.getElementById(STYLE)) { var st = h('style'); st.id = STYLE; st.textContent = CSS; document.head.appendChild(st); } }
   api.open = function (which) {
-    if (TABS.indexOf(which) >= 0) { tab = which; find = ''; }
+    if (TABS.indexOf(which) >= 0) { tab = which; find = ''; showAll = true; }   // a menu asked for that tab: show it
     if (el) { var fi = el.querySelector('.cr_find input'); if (fi) fi.value = find; draw(); return true; }
     style();
     el = h('div'); el.id = WIN;
@@ -1577,7 +1625,7 @@
     head.appendChild(icon('precision_manufacturing')); head.appendChild(h('b', '', T('title'))); head.appendChild(help); head.appendChild(x);
     TABS.forEach(function (tb) {
       var d = h('div', '', T('tab.' + tb)); d.setAttribute('data-tab', tb); d.title = T('tab.' + tb + '.tip');
-      d.onclick = function () { tab = tb; status = ''; find = ''; fin.value = ''; el.querySelector('.cr_body').scrollTop = 0; draw(); };
+      d.onclick = function () { tab = tb; showAll = true; status = ''; find = ''; fin.value = ''; el.querySelector('.cr_body').scrollTop = 0; draw(); };
       tabs.appendChild(d);
     });
     fin.type = 'text'; fin.placeholder = T('find'); fin.oninput = function () { find = fin.value; draw(); };
@@ -1627,6 +1675,21 @@
     var on = function (ev, fn) { G.Blockbench.on(ev, fn); cleanups.push(function () { try { G.Blockbench.removeListener(ev, fn); } catch (e) { } }); };
     ['update_selection', 'undo', 'redo', 'finished_edit', 'select_animation', 'select_mode', 'select_project'].forEach(function (ev) { on(ev, function () { if (el) later(); }); });
     on('select_mode', function () { if (pv && !switching && !G.Modes.animate) api.stopSeeing(); else if (el) later(); });
+    // the timeline shows every part with keys, not only the one clicked (a newcomer reads an empty timeline as 'no animation')
+    var pin = function () {
+      var an = G.Animation.selected;
+      if (!an || !G.Modes.animate || !M.isCpm() || !G.Timeline || !G.Timeline.animators) return;
+      Object.keys(an.animators || {}).forEach(function (k) { var x = an.animators[k]; if (x && x.keyframes && x.keyframes.length && G.Timeline.animators.indexOf(x) < 0 && x.addToTimeline) x.addToTimeline(true); });
+    };
+    ['update_selection', 'select_animation', 'finished_edit', 'undo', 'redo', 'select_mode'].forEach(function (ev) { on(ev, function () { setTimeout(pin, 0); }); });
+    on('select_project', function () { showAll = false; });
+    // Space on a still pose: say why nothing moves, right where it happens
+    on('timeline_play', function () {
+      var a = G.Animation.selected; if (!a || !M.isCpm()) return;
+      var kt = keyTimes(a);
+      if (kt === 1) quick(T('play.one'));
+      else if (kt > 1 && !played[a.uuid]) { played[a.uuid] = 1; if (el) later(); }
+    });
     on('unselect_project', function () { reachCache = {}; status = ''; api.stopSeeing(true); dropHandles(); });
     on('close_project', function () { reachCache = {}; status = ''; api.stopSeeing(true); dropHandles(); });
   };

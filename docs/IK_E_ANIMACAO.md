@@ -4,7 +4,7 @@ Para quem já anima (Maya, Blender, Spine...) e é novo no Blockbench e no CPM.
 O foco é **fazer o seu**: o seu rig, os seus controles IK, as suas animações.
 Os prontos (corpo do jogador, movimentos da aba Peças) ficam no fim.
 
-Plugin: CPM+ beta44.3 ou mais novo ([como instalar](../README.md#instalar)).
+Plugin: CPM+ beta44.4 ou mais novo ([como instalar](../README.md#instalar)).
 A janela abre com a tecla **K** (ou menu **CPM+ > Animação > CPM+ IK e animação**). O **?** no topo dela abre este manual.
 
 ![Fazer o seu, do zero: pasta, controle, animação, arrastar](img/ik_fazer_o_seu.gif)
@@ -35,11 +35,12 @@ Sem IK, o Blockbench é FK puro: você clica numa pasta e gira. O CPM+ acrescent
 ![Os 4 passos do guia](img/ik_guia.png)
 
 O topo da janela sempre mostra **o próximo passo** e **o botão que faz ele**. Passo feito ganha um ✓.
+Enquanto faltam os passos 1 a 3, a janela mostra **só o guia**; as ferramentas aparecem quando você clica numa aba (ou em "Ver todas as ferramentas").
 
 1. **Controles IK**: criar as bolinhas de arrastar (ou pular, se você quer animar só no FK).
 2. **Modo Animar**: o botão "Ir para o modo Animar" troca o modo para você.
 3. **Animação**: escolher uma animação ou criar a sua ("Criar animação" / "+ Nova").
-4. **Animar**: o guia diz o que fazer enquanto a animação ainda está vazia e some quando você grava a primeira chave.
+4. **Animar**: o guia acompanha as chaves. Com **0 chaves**: arraste a bolinha. Com **1 chave**: avisa que uma chave sozinha não mexe e oferece o botão **Ir para ... s e fazer a 2ª chave**. Com **2 ou mais**: "Já mexe" e o botão **▶ Tocar**. Depois de tocar uma vez, ele some.
 
 Se um botão está apagado, pare o mouse em cima dele: aparece o que falta.
 
@@ -69,7 +70,7 @@ Um controle IK é criado **a partir de uma pasta**. Você escolhe a pasta, a jan
 4. Pronto: aparece no Outliner um objeto **IK nome** (a bolinha) e, nos membros, um **Dobra nome** (o quadradinho que diz para que lado o joelho / cotovelo aponta).
 5. Repita para cada parte (cada perna, a cauda...).
 
-O mesmo botão fica no topo da aba **Montar**, na faixa "Fazer o seu".
+Para as outras partes (outra perna, a cauda): clique na pasta e o botão aparece de novo no guia, em **Mais partes**. Ele também fica no topo da aba **Montar**, na faixa "Fazer o seu".
 Se você quer escolher o tipo à mão (membro, corrente, olhar), abra a faixa **Escolher o tipo da ligação eu mesmo** na aba Montar, ou **Avançado > Criar uma ligação IK à mão**.
 
 **Montar sozinho** (aba Montar) acha cada ramo solto do modelo e cria todos os controles de uma vez: bom para criaturas inteiras. Se o resultado não for o que você queria, Ctrl+Z.
@@ -102,7 +103,8 @@ A animação nova já fica escolhida. Para trocar de animação, use a lista no 
 
 1. Coloque o cursor de tempo onde quer a chave (clique na régua da timeline).
 2. **Arraste a bolinha** na vista 3D. A chave nasce sozinha no cursor.
-3. Mude o tempo, arraste de novo. **Espaço** toca.
+3. **Mude o tempo e arraste de novo.** Uma chave sozinha é uma pose parada: o movimento é a diferença entre **duas** chaves. O guia avisa e tem um botão que leva o cursor para o lugar da 2ª chave.
+4. **Espaço** toca e para (ou o botão **▶ Tocar** do guia).
 
 Cores das bolinhas: vermelho = lado direito, azul = esquerdo, amarelo = centro. Quadradinho = para onde a dobra aponta (arraste para virar o joelho / cotovelo).
 Bolinhas sumiram? Botão **Bolinhas na tela**, ao lado da lista de controles (abas Montar, Animar e Avançado) ou no guia.
@@ -131,7 +133,7 @@ Aba **Montar > Finalizar > IK: virar keyframes** grava o que o IK faz como chave
 
 ![Avançado: ajustar um controle](img/ik_avancado.png)
 
-Embaixo de todas as abas, **Ver no jogo** mostra o modelo como o jogo posa ele (parado, andando, correndo, agachado...), com as suas animações tocando junto. Não muda nada no projeto.
+Embaixo de todas as abas, a lista **Ver no jogo** mostra o modelo como o jogo posa ele (parado, andando, correndo, agachado...), com as suas animações tocando junto. Não muda nada no projeto.
 
 ---
 
@@ -148,6 +150,8 @@ Os controles ficam salvos no `.cpmproject` / `.bbmodel`, então você pode reabr
 |---|---|
 | "Criar ligação IK" está apagado | Nenhuma pasta escolhida, ou a pasta já tem controle. Clique numa pasta no Outliner. |
 | O braço curvou como cauda, sem cotovelo | Você clicou na mão. Ctrl+Z e clique no **antebraço**. |
+| "A animação não mostra" / dou Espaço e nada mexe | Quase sempre é **uma chave só**: mude o tempo e faça a 2ª (o guia avisa, e o Espaço também avisa). |
+| A animação só aparece na linha do tempo quando clico num bloco | A linha do tempo do Blockbench lista o que você clicou. Desde a beta44.4, num projeto CPM no modo Animar, tudo que tem chave na animação fica na linha do tempo, clicando no alvo ou num bloco. |
 | Arrasto e não grava chave | Precisa estar no modo **Animate** e com uma animação escolhida. O guia no topo mostra o que falta. |
 | Não vejo as bolinhas | Botão **Bolinhas na tela**, ao lado da lista de controles. |
 | Um botão diz "precisa do modo Animar" | Clique em "Ir para o modo Animar" no topo da janela. |
